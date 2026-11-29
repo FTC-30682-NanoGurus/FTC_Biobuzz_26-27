@@ -153,7 +153,64 @@ public class NGMotor extends Subsystem {
         this.pidTimer.reset();
     }
 
+    // =============================================================================================
+    // SHOT CONTROL (FlywheelShotControl): velocity-gated + predictive load boost, overshoot brake,
+    // hold integral, ball detection. Off by default so every opmode that has not asked for it runs
+    // the original law below unchanged.
+    // =============================================================================================
+    private boolean shotControl = false;
+    private double accelEst = 0.0, holdIntegral = 0.0, rampSeconds = 0.0;
+    private boolean shotFirstLoop = true;
+    private final ElapsedTime holdoffTimer = new ElapsedTime();
+    private boolean ballArmed = false, inDip = false;
+    private int ballCount = 0;
+    private double dipDepth = 0.0, lastDipDepth = 0.0, overshootPeak = 0.0, lastOvershoot = 0.0;
+
+    /** Last-loop values for dashboard graphs / tuning (valid in both control laws). */
+    private double lastRaw, lastSmooth, lastPredicted, lastErr, lastP, lastI, lastF, lastLoad,
+            lastLoadGate, lastPower, lastVolts = 12.0;
+    private boolean lastBrake = false, lastFeeding = false;
+
+    /** true = updateFlywheels uses the FlywheelShotControl features (read live every loop). */
+    public void setShotControl(boolean on) {
+        if (on != shotControl) shotFirstLoop = true;
+        shotControl = on;
+    }
+    public boolean isShotControl() { return shotControl; }
+    /** Forget the learned hold integral (e.g. after a big target change). */
+    public void resetHoldIntegral() { holdIntegral = 0.0; }
+
+    public double getLastRawVelocity() { return lastRaw; }
+    public double getLastSmoothVelocity() { return lastSmooth; }
+    public double getLastPredictedVelocity() { return lastPredicted; }
+    public double getLastAccel() { return accelEst; }
+    public double getLastError() { return lastErr; }
+    public double getLastPTerm() { return lastP; }
+    public double getLastITerm() { return lastI; }
+    public double getLastFTerm() { return lastF; }
+    /** Load boost actually applied this loop (after the velocity gate), power. */
+    public double getLastLoadTerm() { return lastLoad; }
+    /** 0..1 fraction of the boost the velocity gate let through (1 with the gate off). */
+    public double getLastLoadGate() { return lastLoadGate; }
+    /** Power sent to the motor (after voltage compensation and clipping). */
+    public double getLastPower() { return lastPower; }
+    public double getLastVoltage() { return lastVolts; }
+    public boolean isBrakeActive() { return lastBrake; }
+    public double getHoldIntegral() { return holdIntegral; }
+    /** Balls detected (velocity dips) since feeding last started. */
+    public int getBallCount() { return ballCount; }
+    /** Deepest raw dip below target of the last finished ball, tps. */
+    public double getLastDipDepth() { return lastDipDepth; }
+    /** Deepest dip of the ball in the wheel right now (0 when none), tps. */
+    public double getCurrentDipDepth() { return inDip ? dipDepth : 0.0; }
+    /** Largest overshoot above target since the last ball recovered, tps. */
+    public double getLastOvershoot() { return Math.max(lastOvershoot, overshootPeak); }
+
     public void updateFlywheels(boolean isFeederActive) {
+        if (shotControl) {
+            updateFlywheelsShotControl(isFeederActive);
+            return;
+        }
 
         double rawVelocity = pid_motor.getVelocity();
         double currentVoltage = getBatteryVoltage();
@@ -215,6 +272,9 @@ public class NGMotor extends Subsystem {
 
         double finalPower = Range.clip(compensatedPower, -1.0, 1.0);
         pid_motor.setPower(finalPower);
+        lastRaw = rawVelocity; lastSmooth = smoothVelocity; lastPredicted = smoothVelocity; lastErr = error;
+        lastP = P_Term; lastI = I_Term; lastF = F_Term; lastLoad = Load_Term; lastLoadGate = 1.0;
+        lastPower = finalPower; lastVolts = currentVoltage; lastBrake = false; lastFeeding = isFeederActive;
 
         // Tuning Telemetry
         if (telemetryEnabled) {
@@ -222,6 +282,122 @@ public class NGMotor extends Subsystem {
             telemetry.addData("Error", error);
             telemetry.addData("FeedForward Power: ", Load_Term * 500);
             //telemetry.addData("Load Boost", isFeederActive ? "ACTIVE" : "OFF");
+        }
+    }
+
+    private void updateFlywheelsShotControl(boolean feeding) {
+        double raw = pid_motor.getVelocity();
+        double volts = getBatteryVoltage();
+        double dt = pidTimer.seconds();
+        pidTimer.reset();
+        if (dt <= 0) dt = 0.001;
+        double target = targetVelocity;
+
+        // ---- filtered velocity + acceleration estimate ---------------------------------------
+        double prevSmooth = lastSmoothVelocity;
+        double smooth = (ALPHA * raw) + ((1 - ALPHA) * prevSmooth);
+        lastSmoothVelocity = smooth;
+        if (shotFirstLoop || dt > 0.1 || prevSmooth == 0.0) {
+            accelEst = 0.0;      // no history (just armed / filter reset / long stall): no prediction
+            shotFirstLoop = false;
+        } else {
+            double a = Range.clip(FlywheelShotControl.ACCEL_ALPHA, 0.0, 1.0);
+            accelEst = a * ((smooth - prevSmooth) / dt) + (1 - a) * accelEst;
+        }
+        // only a RISING wheel is extrapolated: that is the overshoot case, and it can only make the
+        // boost cut earlier, never fire on noise
+        double predicted = FlywheelShotControl.LOAD_PREDICTIVE_CUTOFF
+                ? smooth + Math.max(0.0, accelEst) * FlywheelShotControl.LOOKAHEAD_S : smooth;
+
+        double error = target - smooth;
+
+        // ---- P: recovery / stable / overshoot brake ------------------------------------------
+        boolean brake = FlywheelShotControl.OVERSHOOT_BRAKE && error < -FlywheelShotControl.OVERSHOOT_BRAKE_DEADBAND_TPS;
+        double pTerm;
+        if (brake) pTerm = error * FlywheelShotControl.KP_OVERSHOOT;
+        else if (error > RECOVERY_THRESHOLD) pTerm = error * kP_Recovery;
+        else pTerm = error * kP_Stable;
+
+        // ---- I: original kI (usually 0) + hold integral that never runs while feeding -------
+        if (Math.abs(error) < RECOVERY_THRESHOLD) flywheelIntegralSum += error * dt;
+        else flywheelIntegralSum = 0;
+        double maxISum = (kI != 0) ? 0.1 / kI : 0;
+        flywheelIntegralSum = Range.clip(flywheelIntegralSum, -maxISum, maxISum);
+        double iTerm = kI * flywheelIntegralSum;
+        if (feeding || Math.abs(error) >= FlywheelShotControl.HOLD_I_BAND_TPS) holdoffTimer.reset();
+        if (FlywheelShotControl.HOLD_INTEGRAL) {
+            if (!feeding && holdoffTimer.seconds() >= FlywheelShotControl.HOLD_I_HOLDOFF_S) {
+                holdIntegral += FlywheelShotControl.HOLD_KI * error * dt;
+                double m = Math.abs(FlywheelShotControl.HOLD_I_MAX_POWER);
+                holdIntegral = Range.clip(holdIntegral, -m, m);
+            }
+            iTerm += holdIntegral;
+        }
+
+        double derivative = (error - flywheelLastError) / dt;
+        flywheelLastError = error;
+        double dTerm = kD * derivative;
+        double fTerm = kF * target;
+
+        // ---- load boost: kLoad + kRamp * t, gated on the wheel actually being below target ---
+        double gate = 1.0;
+        if (FlywheelShotControl.LOAD_VELOCITY_GATE) {
+            double taper = Math.max(1e-6, FlywheelShotControl.LOAD_TAPER_TPS);
+            gate = Range.clip((target - predicted - FlywheelShotControl.LOAD_CUTOFF_TPS) / taper, 0.0, 1.0);
+        }
+        double load = 0.0;
+        if (feeding) {
+            if (!wasFeederActive) {
+                feederTimer.reset();
+                rampSeconds = 0.0;
+                wasFeederActive = true;
+                ballCount = 0;
+                lastDipDepth = 0.0;
+                lastOvershoot = 0.0;
+                overshootPeak = 0.0;
+            }
+            if (!FlywheelShotControl.RAMP_ONLY_WHILE_BOOSTING) rampSeconds = feederTimer.seconds();
+            else if (gate > 0.0) rampSeconds += dt;
+            load = (kLoad + kRamp * rampSeconds) * gate;
+        } else {
+            wasFeederActive = false;
+        }
+
+        double power = (pTerm + iTerm + dTerm + fTerm + load) * (12.0 / volts);
+        double minPower = target > 0 ? Math.max(-1.0, FlywheelShotControl.OVERSHOOT_MIN_POWER) : -1.0;
+        power = Range.clip(power, minPower, 1.0);
+        pid_motor.setPower(power);
+
+        // ---- ball detection on the raw speed (telemetry / graphs) ----------------------------
+        double rawErr = target - raw;
+        if (!inDip) {
+            if (rawErr <= FlywheelShotControl.READY_TOLERANCE_TPS) ballArmed = true;
+            overshootPeak = Math.max(overshootPeak, -rawErr);
+            if (ballArmed && rawErr >= FlywheelShotControl.BALL_DETECT_DROP_TPS) {
+                inDip = true;
+                ballArmed = false;
+                ballCount++;
+                dipDepth = rawErr;
+                lastOvershoot = overshootPeak;
+                overshootPeak = 0.0;
+            }
+        } else {
+            dipDepth = Math.max(dipDepth, rawErr);
+            if (rawErr <= FlywheelShotControl.READY_TOLERANCE_TPS) {
+                inDip = false;
+                lastDipDepth = dipDepth;
+                ballArmed = true;
+            }
+        }
+
+        lastRaw = raw; lastSmooth = smooth; lastPredicted = predicted; lastErr = error;
+        lastP = pTerm; lastI = iTerm; lastF = fTerm; lastLoad = load; lastLoadGate = gate;
+        lastPower = power; lastVolts = volts; lastBrake = brake; lastFeeding = feeding;
+
+        if (telemetryEnabled) {
+            telemetry.addData("Current Velocity", raw);
+            telemetry.addData("Error", error);
+            telemetry.addData("FeedForward Power: ", load * 500);
         }
     }
 

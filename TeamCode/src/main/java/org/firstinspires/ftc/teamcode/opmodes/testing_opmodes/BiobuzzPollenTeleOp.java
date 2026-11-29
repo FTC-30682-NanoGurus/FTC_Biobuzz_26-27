@@ -16,6 +16,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.FlowerRamp;
 import org.firstinspires.ftc.teamcode.BiobuzzRobotConstants;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.AllianceSelector;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.HiveAligner;
@@ -45,7 +46,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  * {@code BiobuzzRobotConstants.transferAlsoRunsIntake}.
  *
  * <h2>Flower ramp</h2>
- * {@code BiobuzzRobotConstants.flowerRamp} starts at {@code flowerRampStowedPos}. Right bumper on
+ * The flower ramp (two servos, FlowerRamp) starts at {@code flowerRampStowedPos}. Right bumper on
  * either pad toggles it between stowed and {@code flowerRampIntakePos}; dropping it to the intake
  * position also switches the intake on if it was off. Stowing it leaves the intake as it was.
  *
@@ -242,8 +243,8 @@ public class BiobuzzPollenTeleOp extends LinearOpMode {
     private final ElapsedTime ejectTimer = new ElapsedTime();
     private boolean flywheelOn = false;
     private double lastRollerPower = Double.NaN;
-    /** Null when "flowerRamp" is not configured - the toggle then only switches the intake on. */
-    private Servo flowerRamp;
+    /** Null when neither flower ramp servo is configured - the toggle then only switches the intake on. */
+    private FlowerRamp flowerRamp;
     private boolean flowerRampDown = false;
 
     private final ElapsedTime telemetryTimer = new ElapsedTime();
@@ -634,7 +635,7 @@ public class BiobuzzPollenTeleOp extends LinearOpMode {
         turret = new Turret(hardwareMap, telemetry, false);
         counter.init();   // looks the sensor up only; it is read just while POLLEN_COUNTER_ENABLED counts
         try {
-            flowerRamp = hardwareMap.get(Servo.class, BiobuzzRobotConstants.flowerRamp);
+            flowerRamp = new FlowerRamp(hardwareMap);
             flowerRamp.setPosition(BiobuzzRobotConstants.flowerRampStowedPos);
         } catch (Exception e) {
             flowerRamp = null;
@@ -647,7 +648,7 @@ public class BiobuzzPollenTeleOp extends LinearOpMode {
         if (pollen.motor == null) telemetry.addLine("POLLEN FLYWHEEL MISSING: " + pollen.fault);
         if (transfer == null) telemetry.addLine("TRANSFER MOTOR MISSING: '"
                 + BiobuzzRobotConstants.transferRollers + "' - nothing can feed the flywheel");
-        if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRamp + "'");
+        if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRampLeft + "' / '" + BiobuzzRobotConstants.flowerRampRight + "'");
         telemetry.update();
 
         boolean alignAtInit = AUTO_ALIGN_ENABLED;
@@ -924,7 +925,7 @@ public class BiobuzzPollenTeleOp extends LinearOpMode {
                     }
                 }
                 telemetry.addData("Flower ramp", (flowerRampDown ? "DOWN (intake)" : "stowed")
-                        + (flowerRamp == null ? " - not configured" : ""));
+                        + (flowerRamp == null ? " - not configured" : "  " + flowerRamp.status()));
 
                 if (shotHoldActive) {
                     telemetry.addData("SHOT HOLD", holdNote);

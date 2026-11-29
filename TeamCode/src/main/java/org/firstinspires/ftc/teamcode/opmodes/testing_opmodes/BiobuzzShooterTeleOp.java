@@ -13,6 +13,7 @@ import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
 
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.FlowerRamp;
 import org.firstinspires.ftc.teamcode.BiobuzzRobotConstants;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.AllianceSelector;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.HiveAligner;
@@ -223,8 +224,8 @@ public class BiobuzzShooterTeleOp extends LinearOpMode {
     private IntakeCurrentLimiter intakeLimiter;
     /** A shot fed during this trigger press (true until every trigger is released). */
     private boolean wasTransferring = false;
-    /** Null when "flowerRamp" is not configured - the toggle then only switches the intake on. */
-    private Servo flowerRamp;
+    /** Null when neither flower ramp servo is configured - the toggle then only switches the intake on. */
+    private FlowerRamp flowerRamp;
     private boolean flowerRampDown = false;
 
     private final ElapsedTime telemetryTimer = new ElapsedTime();
@@ -587,7 +588,7 @@ public class BiobuzzShooterTeleOp extends LinearOpMode {
             turret = null;
         }
         try {
-            flowerRamp = hardwareMap.get(Servo.class, BiobuzzRobotConstants.flowerRamp);
+            flowerRamp = new FlowerRamp(hardwareMap);
             flowerRamp.setPosition(BiobuzzRobotConstants.flowerRampStowedPos);
         } catch (Exception e) {
             flowerRamp = null;
@@ -615,7 +616,7 @@ public class BiobuzzShooterTeleOp extends LinearOpMode {
             if (nectar.motor == null) telemetry.addLine("NECTAR FLYWHEEL MISSING: " + nectar.fault);
             if (transfer == null) telemetry.addLine("TRANSFER MOTOR MISSING: '"
                     + BiobuzzRobotConstants.transferRollers + "' - nothing can feed the flywheels");
-            if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRamp + "'");
+            if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRampLeft + "' / '" + BiobuzzRobotConstants.flowerRampRight + "'");
             telemetry.addData("Intake current limiter", INTAKE_CURRENT_LIMIT_ENABLED
                     ? String.format("ON (%.2f A)", IntakeCurrentLimiter.FULL_CURRENT_AMPS) : "off");
             telemetry.update();
@@ -865,7 +866,7 @@ public class BiobuzzShooterTeleOp extends LinearOpMode {
                                 : unjamming ? "REVERSE after release (unjam)"
                                 : reverseHeld ? "REVERSE (B held)" : intakeOn ? "with intake" : "off"));
                 telemetry.addData("Flower ramp", (flowerRampDown ? "DOWN (intake)" : "stowed")
-                        + (flowerRamp == null ? " - not configured" : ""));
+                        + (flowerRamp == null ? " - not configured" : "  " + flowerRamp.status()));
 
                 if (shotHoldActive) telemetry.addData("SHOT HOLD", holdNote);
                 if (aligner != null) {

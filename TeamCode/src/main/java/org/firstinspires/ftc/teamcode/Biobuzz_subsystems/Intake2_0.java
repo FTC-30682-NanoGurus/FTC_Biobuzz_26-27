@@ -31,8 +31,8 @@ public class Intake2_0 {
     public static NGMotor flywheels;
     /** Null when "nectarFlywheel" is not in the configuration, so a missing motor cannot crash an auto. */
     public static NGMotor nectarFlywheel;
-    /** Null when "flowerRamp" is not in the configuration; collectFromFlower() then just runs the rollers. */
-    public NGServo flowerRamp;
+    /** Null when neither flower ramp servo (flowerRampLeft / flowerRampRight) is configured; collectFromFlower() then just runs the rollers. */
+    public FlowerRamp flowerRamp;
 
     // Flywheel PIDF, kLoad/kRamp: all read from BiobuzzRobotConstants, shared with both teleops.
 
@@ -106,7 +106,7 @@ public class Intake2_0 {
         }
 
         try {
-            flowerRamp = new NGServo(hardwareMap, telemetry, BiobuzzRobotConstants.flowerRamp);
+            flowerRamp = new FlowerRamp(hardwareMap);
             flowerRamp.setPosition(BiobuzzRobotConstants.flowerRampStowedPos);
         } catch (Exception e) {
             flowerRamp = null;

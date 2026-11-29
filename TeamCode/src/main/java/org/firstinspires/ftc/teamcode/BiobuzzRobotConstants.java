@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 1550,
+        pollenFixedShootingVel = 980,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -72,10 +72,21 @@ public class BiobuzzRobotConstants {
         transferReversed = false,
         transferAlsoRunsIntake = true;
 
-    public static String flowerRamp = "flowerRamp";
+    /**
+     * FLOWER ramp = TWO mirror-mounted servos, one per side, each linked to the ramp by a bar
+     * (FlowerRamp.java). flowerRampStowedPos / flowerRampIntakePos are the LEFT servo; the RIGHT one
+     * turns the opposite way by the same angle (right = 1 - left), with its own endpoints so a
+     * misaligned spline can be trimmed out - adjust them until the ramp does not twist.
+     * Driver Station configuration: two servos named flowerRampLeft and flowerRampRight.
+     */
+    public static String
+        flowerRampLeft = "flowerRampLeft",
+        flowerRampRight = "flowerRampRight";
     public static double
-        flowerRampStowedPos = 0.74,
-        flowerRampIntakePos = 0.0;
+        flowerRampStowedPos = 0.65,
+        flowerRampIntakePos = 0.0,
+        flowerRampRightStowedPos = 1.0 - 0.65,
+        flowerRampRightIntakePos = 1.0 - 0.0;
 
     /**
      * Every FLOWER intake in the autos ends with a straight forward drive of this many INCHES, at the
@@ -169,12 +180,12 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000450, //0.000422
+        pollenKF = 0.000494, //0.000422
         pollenKI = 0,
         pollenKD = 0,
-        pollenKpStable = 0.00071, //0.00065
-        pollenKpRecovery = 0.0076, //O.0085
-        pollenAlpha = 0.7,
+        pollenKpStable = 0.00067, //0.00065
+        pollenKpRecovery = 20, //O.00351
+        pollenAlpha = 0.70,
         pollenRecoveryThreshold = 80.0; //80
 
     /** Nectar: tuned in NectarFlywheelIntakeTestingOpMode. */
@@ -192,8 +203,8 @@ public class BiobuzzRobotConstants {
      * NGMotor, so one pair serves both wheels; every opmode writes these into NGMotor at init.
      */
     public static double
-        flywheelKLoad = 0, //0.1
-        flywheelKRamp = 0; //0.05
+        flywheelKLoad = 2.5,  //0.50
+        flywheelKRamp = 5.0; //1.5
 
     /** Velocity band counted as "at speed", TICKS/SECOND - the feed interlock. */
     public static double flywheelAtSpeedTolerance = 50.0;

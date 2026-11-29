@@ -3,6 +3,7 @@ package org.firstinspires.ftc.teamcode.opmodes;
 import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.config.Config;
 import com.acmerobotics.dashboard.telemetry.MultipleTelemetry;
+import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
 import com.acmerobotics.roadrunner.Pose2d;
 import com.acmerobotics.roadrunner.PoseVelocity2d;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
@@ -15,8 +16,10 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.FlowerRamp;
 import org.firstinspires.ftc.teamcode.BiobuzzRobotConstants;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.AllianceSelector;
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.FlywheelVolleyAnalyzer;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.HiveAligner;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IntakeCurrentLimiter;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.LaunchVelocityTable;
@@ -24,6 +27,7 @@ import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.MecaTank;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.Turret;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TurretConstants;
 import org.firstinspires.ftc.teamcode.library.BulkRead;
+import org.firstinspires.ftc.teamcode.library.FlywheelShotControl;
 import org.firstinspires.ftc.teamcode.library.NGMotor;
 import org.firstinspires.ftc.teamcode.library.NGMotorFlywheelTuner;
 import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
@@ -89,6 +93,30 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      */
     public static boolean USE_VELOCITY_TABLE = false;
     public static double TRIGGER_THRESHOLD = 0.5;
+    /**
+     * kP RECOVERY ANALYZER: while RT is held it records the wheel through the volley; on release it
+     * prints, under "--- kP RECOVERY ---", what each ball did to the wheel and the exact
+     * pollenKpRecovery to use next (raise / lower / keep). See FlywheelVolleyAnalyzer.
+     */
+    public static boolean KP_RECOVERY_ANALYZER = true;
+    /**
+     * MASTER SWITCH for the rapid-fire consistency features in NGMotor (velocity-gated + predictive
+     * load boost, overshoot brake, hold integral). Each one also has its own switch, and every number,
+     * under "FlywheelShotControl" on the dashboard. false = the original kLoad/kRamp law. Read live.
+     * (STRICT_READY and FEED_METERING are also in FlywheelShotControl; they work with this on or off.)
+     */
+    public static boolean SHOT_CONTROL_ENABLED = true;
+
+    // ---- FTC Dashboard graphs ------------------------------------------------------------------
+    /**
+     * true = one dashboard packet EVERY LOOP with the flywheel numbers (smooth graphs of a whole
+     * volley: target vs velocity etc.), and the text telemetry goes to the Driver Hub only (mixing
+     * the two would make the dashboard telemetry panel flicker). false = the numbers are sent with
+     * the normal text telemetry every TELEMETRY_INTERVAL_MS (too coarse to see single balls). Read at INIT.
+     */
+    public static boolean DASHBOARD_FAST_GRAPH = true;
+    /** Minimum time between fast graph packets, ms (0 = every loop). */
+    public static double GRAPH_INTERVAL_MS = 0.0;
 
     // ---- gate / transfer -----------------------------------------------------------------------
     /** Gate swing timing (no position feedback): REV Smart Robot Servo ~0.17 s per 60 deg on 5 V. */
@@ -96,7 +124,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     public static double GATE_RANGE_DEG = 180.0;
     public static double GATE_SETTLE_MARGIN_MS = 40.0;
     public static boolean TRANSFER_REVERSE_ON_RELEASE = true;
-    public static double TRANSFER_RELEASE_REVERSE_MS = 300;
+    public static double TRANSFER_RELEASE_REVERSE_MS = 200;
     public static double TRANSFER_RELEASE_REVERSE_POWER = 1.0;
 
     /**
@@ -134,7 +162,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- wheel lock / drive while aiming ---------------------------------------------------------
     /** While RT is held the robot holds the spot where RT was pressed against pushes. */
-    public static boolean WHEEL_LOCK_ENABLED = true;
+    public static boolean WHEEL_LOCK_ENABLED = false;
     public static double LOCK_KP = 6.5;
     public static double LOCK_MAX_IN_S = 30.0;
     public static double LOCK_DEADBAND_IN = 0.15;
@@ -168,7 +196,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private HiveAligner aligner;
     private final LaunchVelocityTable velocityTable = new LaunchVelocityTable();
     private Shooter pollen;
-    private Servo flowerRamp;
+    private FlowerRamp flowerRamp;
     private final PollenCounter counter = new PollenCounter();
     private IntakeCurrentLimiter intakeLimiter;
 
@@ -191,6 +219,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private String holdNote = "";
 
     private final ElapsedTime telemetryTimer = new ElapsedTime();
+    private final FlywheelVolleyAnalyzer volleyAnalyzer = new FlywheelVolleyAnalyzer();
     private boolean prevY, prevX, prevBack, prevOptions, prevLeft1, prevBack2;
     private boolean prevA1, prevA2, prevRight1, prevRight2, prevUp1, prevUp2, prevDown1, prevDown2, prevRB1, prevRB2;
 
@@ -211,6 +240,12 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         double velocity = 0.0;
         boolean spinningUp = false, ready = false, feeding = false, powerCut = true;
         private boolean armedThisLoop = false;
+        /** Time the FILTERED speed has been inside READY_TOLERANCE_TPS / the 50 tps band. */
+        final ElapsedTime strictBandTimer = new ElapsedTime(), looseBandTimer = new ElapsedTime();
+        private boolean strictReady = false;
+        /** Feed metering state (transfer paused while the wheel is deep in a dip). */
+        boolean meterPaused = false;
+        final ElapsedTime meterTimer = new ElapsedTime();
 
         Shooter(boolean reversed, double target) {
             this.target = target;
@@ -220,6 +255,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 m.init();
                 m.setDirection(reversed ? DcMotor.Direction.REVERSE : DcMotor.Direction.FORWARD);
                 m.setTelemetryEnabled(false);
+                m.setShotControl(SHOT_CONTROL_ENABLED);
             } catch (Exception e) {
                 m = null;
                 fault = "'" + BiobuzzRobotConstants.pollenFlywheel + "' not in the configuration";
@@ -274,6 +310,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 return;
             }
             velocity = motor.getVelocity();
+            updateStrictReady();
             if (wantSpin && !spinningUp) {
                 applyGains(target);
                 spinningUp = true;
@@ -286,13 +323,52 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if (!wantSpin && spinningUp) NGMotorFlywheelTuner.resetVelocityFilter(motor);
             spinningUp = wantSpin;
             if (!spinningUp || !wantFeed) setGate(false);
-            else if (!gateOpen && atSpeed() && aimReady) setGate(true);
-            ready = gateOpen && (ready || (gateTimer.milliseconds() >= gateTravelMs() && atSpeed()));
+            else if (!gateOpen && readyToShoot() && aimReady) setGate(true);
+            ready = gateOpen && (ready || (gateTimer.milliseconds() >= gateTravelMs() && readyToShoot()));
+        }
+
+        /**
+         * STRICT READY: the filtered speed has stayed within READY_TOLERANCE_TPS for READY_SETTLE_MS
+         * (falls back to the 50 tps check after READY_FALLBACK_MS so the gate can never lock out).
+         */
+        private void updateStrictReady() {
+            double smooth = NGMotorFlywheelTuner.getSmoothedVelocity(motor);
+            double err = Math.abs(target - smooth);
+            if (!spinningUp || target <= 0 || err > FlywheelShotControl.READY_TOLERANCE_TPS) strictBandTimer.reset();
+            if (!atSpeed()) looseBandTimer.reset();
+            strictReady = spinningUp && target > 0
+                    && (strictBandTimer.milliseconds() >= FlywheelShotControl.READY_SETTLE_MS
+                    || looseBandTimer.milliseconds() >= FlywheelShotControl.READY_FALLBACK_MS);
+        }
+
+        boolean readyToShoot() {
+            return FlywheelShotControl.STRICT_READY ? strictReady : atSpeed();
+        }
+
+        /**
+         * FEED METERING: should the transfer pause this loop? Hysteresis on the filtered speed, and
+         * never paused longer than FEED_PAUSE_MAX_S in one go.
+         */
+        boolean meterPause(boolean transferring) {
+            if (!FlywheelShotControl.FEED_METERING || !transferring || motor == null) {
+                meterPaused = false;
+                return false;
+            }
+            double deficit = target - NGMotorFlywheelTuner.getSmoothedVelocity(motor);
+            if (!meterPaused && deficit > FlywheelShotControl.FEED_PAUSE_DROP_TPS) {
+                meterPaused = true;
+                meterTimer.reset();
+            } else if (meterPaused && (deficit <= FlywheelShotControl.FEED_RESUME_TPS
+                    || meterTimer.seconds() >= FlywheelShotControl.FEED_PAUSE_MAX_S)) {
+                meterPaused = false;
+            }
+            return meterPaused;
         }
 
         void drive(boolean loading) {
             feeding = loading;
             if (motor == null || armedThisLoop) return;
+            motor.setShotControl(SHOT_CONTROL_ENABLED);
             if (spinningUp) {
                 motor.targetVelocity = target;
                 motor.updateFlywheels(feeding);
@@ -517,9 +593,58 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         HiveAligner.driveRobotVelocity(mecaTank, c * cmdVx + sn * cmdVy, -sn * cmdVx + c * cmdVy, turn);
     }
 
+    /** Where putFlywheelGraph writes: a TelemetryPacket (fast) or the normal telemetry. */
+    private interface GraphSink { void put(String key, Object value); }
+
+    /**
+     * Every number worth graphing for flywheel tuning, all NUMERIC (the dashboard can only graph
+     * numbers - formatted strings like "target 920 / actual 905" cannot be graphed). Suggested graphs:
+     *   1. "fw target", "fw velocity", "fw velocity filtered", "fw target +tol", "fw target -tol"
+     *   2. "fw power", "fw load term", "fw P term", "fw I term", "fw F term"
+     *   3. "fw feeding", "fw load gate", "fw brake", "fw ready", "fw metering paused"
+     */
+    private void putFlywheelGraph(GraphSink out, double transferPower, double loopMs) {
+        NGMotor m = pollen.motor;
+        double tol = FlywheelShotControl.STRICT_READY ? FlywheelShotControl.READY_TOLERANCE_TPS
+                : BiobuzzRobotConstants.flywheelAtSpeedTolerance;
+        double target = pollen.spinningUp ? pollen.target : 0.0;
+        out.put("fw target", target);
+        out.put("fw target +tol", target + tol);
+        out.put("fw target -tol", target - tol);
+        out.put("fw velocity", pollen.velocity);
+        if (m != null) {
+            out.put("fw velocity filtered", m.getLastSmoothVelocity());
+            out.put("fw velocity predicted", m.getLastPredictedVelocity());
+            out.put("fw error", target - pollen.velocity);
+            out.put("fw accel", m.getLastAccel());
+            out.put("fw power", pollen.spinningUp ? m.getLastPower() : 0.0);
+            out.put("fw load term", m.getLastLoadTerm());
+            out.put("fw load gate", m.getLastLoadGate());
+            out.put("fw P term", m.getLastPTerm());
+            out.put("fw I term", m.getLastITerm());
+            out.put("fw F term", m.getLastFTerm());
+            out.put("fw hold integral", m.getHoldIntegral());
+            out.put("fw brake", m.isBrakeActive() ? 1 : 0);
+            out.put("fw ball count", m.getBallCount());
+            out.put("fw dip now", m.getCurrentDipDepth());
+            out.put("fw last dip", m.getLastDipDepth());
+            out.put("fw last overshoot", m.getLastOvershoot());
+            out.put("battery V", m.getLastVoltage());
+        }
+        out.put("fw feeding", pollen.feeding ? 1 : 0);
+        out.put("fw ready", pollen.readyToShoot() ? 1 : 0);
+        out.put("fw metering paused", pollen.meterPaused ? 1 : 0);
+        out.put("transfer power", transferPower);
+        out.put("loop ms", loopMs);
+    }
+
     @Override
     public void runOpMode() throws InterruptedException {
-        telemetry = new MultipleTelemetry(telemetry, FtcDashboard.getInstance().getTelemetry());
+        // Fast graph mode: text to the Driver Hub only, numbers to the dashboard every loop (below).
+        final boolean fastGraph = DASHBOARD_FAST_GRAPH;
+        final FtcDashboard dashboard = FtcDashboard.getInstance();
+        if (!fastGraph) telemetry = new MultipleTelemetry(telemetry, dashboard.getTelemetry());
+        final ElapsedTime graphTimer = new ElapsedTime();
 
         mecaTank = new MecaTank(hardwareMap, telemetry, new Pose2d(0, 0, 0));
         bulkRead = new BulkRead(hardwareMap);
@@ -548,7 +673,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 BiobuzzRobotConstants.pollenFixedShootingVel);
         counter.init();
         try {
-            flowerRamp = hardwareMap.get(Servo.class, BiobuzzRobotConstants.flowerRamp);
+            flowerRamp = new FlowerRamp(hardwareMap);
             flowerRamp.setPosition(BiobuzzRobotConstants.flowerRampStowedPos);
         } catch (Exception e) {
             flowerRamp = null;
@@ -583,7 +708,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if (pollen.motor == null) telemetry.addLine("POLLEN FLYWHEEL MISSING: " + pollen.fault);
             if (transfer == null) telemetry.addLine("TRANSFER MOTOR MISSING: '"
                     + BiobuzzRobotConstants.transferRollers + "' - nothing can feed the flywheel");
-            if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRamp + "'");
+            if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRampLeft + "' / '" + BiobuzzRobotConstants.flowerRampRight + "'");
             telemetry.addData("Intake current limiter", INTAKE_CURRENT_LIMIT_ENABLED
                     ? String.format("ON (%.2f A)", IntakeCurrentLimiter.FULL_CURRENT_AMPS) : "off");
             telemetry.update();
@@ -742,6 +867,23 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             // ---- intake + transfer ---------------------------------------------------------------
             boolean transferring = pollen.ready && (!moveWhileAiming || !PAUSE_FEED_WHEN_TOO_FAST || slowEnoughToFeed);
             pollen.drive(transferring);
+            if (KP_RECOVERY_ANALYZER && pollen.motor != null) {
+                if (shootHeld && pollen.spinningUp && !volleyAnalyzer.isActive()) {
+                    double volts = 12.0;
+                    try {   // one hub read per volley, not per loop
+                        volts = hardwareMap.voltageSensor.iterator().next().getVoltage();
+                    } catch (Exception ignored) { }
+                    volleyAnalyzer.begin(BiobuzzRobotConstants.pollenKpRecovery, BiobuzzRobotConstants.pollenKpStable,
+                            BiobuzzRobotConstants.pollenKF, BiobuzzRobotConstants.pollenRecoveryThreshold,
+                            BiobuzzRobotConstants.flywheelAtSpeedTolerance, volts, NGMotor.kLoad, NGMotor.kRamp);
+                }
+                if (volleyAnalyzer.isActive()) {
+                    volleyAnalyzer.sample(nowNanos / 1e9, pollen.target, pollen.velocity,
+                            NGMotorFlywheelTuner.getSmoothedVelocity(pollen.motor), transferring,
+                            pollen.motor.isShotControl() ? pollen.motor.getLastPower() : Double.NaN);
+                    if (!shootHeld || !pollen.spinningUp) volleyAnalyzer.end();
+                }
+            }
             boolean volleyEnded = wasTransferring && !shootHeld;
             if (POLLEN_COUNTER_ENABLED) {
                 if (wasTransferring && !shootHeld) counter.reset();
@@ -768,12 +910,15 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             }
             if (ejecting && (ejectTimer.seconds() >= FULL_EJECT_S || intakeOn || reverseHeld || shootHeld)) ejecting = false;
             boolean unjamming = TRANSFER_REVERSE_ON_RELEASE && !shootHeld && pollen.closing();
-            double transferPower = transferring ? BiobuzzRobotConstants.TRANSFER_FEED_POWER
+            boolean meterPaused = pollen.meterPause(transferring);
+            double transferPower = transferring ? (meterPaused ? FlywheelShotControl.FEED_PAUSE_POWER
+                    : BiobuzzRobotConstants.TRANSFER_FEED_POWER)
                     : shootHeld ? 0.0
                     : unjamming ? -TRANSFER_RELEASE_REVERSE_POWER
                     : reverseHeld ? -BiobuzzRobotConstants.TRANSFER_INTAKE_POWER
                     : intakeOn ? BiobuzzRobotConstants.TRANSFER_INTAKE_POWER : 0.0;
-            double rollerPower = transferring && BiobuzzRobotConstants.transferAlsoRunsIntake ? BiobuzzRobotConstants.transferPower
+            double rollerPower = transferring && BiobuzzRobotConstants.transferAlsoRunsIntake
+                    ? (meterPaused ? 0.0 : BiobuzzRobotConstants.transferPower)
                     : reverseHeld ? BiobuzzRobotConstants.intakeReversePower
                     : ejecting ? BiobuzzRobotConstants.intakeReversePower
                     : intakeOn ? BiobuzzRobotConstants.intakePower : 0.0;
@@ -786,8 +931,19 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 lastTransferPower = transferPower;
             }
 
+            // ---- dashboard graphs ----------------------------------------------------------------
+            double loopMs = dt * 1000.0;
+            if (fastGraph && graphTimer.milliseconds() >= GRAPH_INTERVAL_MS) {
+                graphTimer.reset();
+                TelemetryPacket packet = new TelemetryPacket();
+                putFlywheelGraph(packet::put, transferPower, loopMs);
+                packet.addLine("Fast graph mode: text telemetry is on the Driver Hub (DASHBOARD_FAST_GRAPH)");
+                dashboard.sendTelemetryPacket(packet);
+            }
+
             // ---- telemetry -----------------------------------------------------------------------
             if (sendTelemetry) {
+                if (!fastGraph) putFlywheelGraph((k, v) -> telemetry.addData(k, v), transferPower, loopMs);
                 telemetry.addLine("--- TURRET ---");
                 telemetry.addData("Aim", aimNote);
                 turret.telemetry();
@@ -796,6 +952,23 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 telemetry.addLine("--- SHOOTER ---");
                 pollen.telemetry();
                 telemetry.addData("Flywheel held on", flywheelOn);
+                if (pollen.motor != null) {
+                    NGMotor m = pollen.motor;
+                    telemetry.addData("Shot control", SHOT_CONTROL_ENABLED
+                            ? String.format("ON  boost %.2f (gate %.0f%%)%s  holdI %+.3f  balls %d  last dip %.0f  overshoot %.0f tps",
+                            m.getLastLoadTerm(), 100 * m.getLastLoadGate(), m.isBrakeActive() ? "  BRAKING" : "",
+                            m.getHoldIntegral(), m.getBallCount(), m.getLastDipDepth(), m.getLastOvershoot())
+                            : "OFF (original kLoad/kRamp)");
+                    telemetry.addData("Ready gate", FlywheelShotControl.STRICT_READY
+                            ? String.format("strict +-%.0f tps for %.0f ms: %s", FlywheelShotControl.READY_TOLERANCE_TPS,
+                            FlywheelShotControl.READY_SETTLE_MS, pollen.readyToShoot() ? "READY" : "settling")
+                            : "loose (+-" + BiobuzzRobotConstants.flywheelAtSpeedTolerance + " tps)");
+                    if (FlywheelShotControl.FEED_METERING) telemetry.addData("Feed metering", meterPaused ? "PAUSED (wheel recovering)" : "feeding");
+                }
+                if (KP_RECOVERY_ANALYZER && !volleyAnalyzer.report().isEmpty()) {
+                    telemetry.addLine("--- kP RECOVERY (last volley) ---");
+                    for (String line : volleyAnalyzer.report()) telemetry.addLine(line);
+                }
                 telemetry.addData("Flywheel velocity", "%.0f tps  %s%s", pollen.target, velocityNote,
                         USE_VELOCITY_TABLE && velocityTrim != 0.0 ? String.format(", trim %+.0f", velocityTrim) : "");
                 telemetry.addData("Intake", "%.2f  %s", rollerPower,
@@ -815,7 +988,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                             : String.format("%d / %d%s", counter.count, POLLEN_FULL_COUNT, counter.count >= POLLEN_FULL_COUNT ? "  FULL" : ""));
                 }
                 telemetry.addData("Flower ramp", (flowerRampDown ? "DOWN (intake)" : "stowed")
-                        + (flowerRamp == null ? " - not configured" : ""));
+                        + (flowerRamp == null ? " - not configured" : "  " + flowerRamp.status()));
                 if (shotHoldActive) telemetry.addData("SHOT HOLD", holdNote);
                 aligner.telemetry(telemetry);
                 telemetry.addLine("--- DRIVE ---");

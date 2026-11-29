@@ -11,6 +11,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.FlowerRamp;
 import org.firstinspires.ftc.teamcode.BiobuzzRobotConstants;
 import org.firstinspires.ftc.teamcode.DECODERobotConstants;
 import org.firstinspires.ftc.teamcode.library.BulkRead;
@@ -76,7 +77,7 @@ public class driveTesting extends LinearOpMode{
     private DcMotor BackRight;
     private DcMotorEx intake;
     private DcMotorEx transferRollers;
-    private Servo flowerRamp;
+    private FlowerRamp flowerRamp;
     MecaTank mecaTank;
     BulkRead bulkRead;
 
@@ -101,7 +102,7 @@ public class driveTesting extends LinearOpMode{
 
         intake = hardwareMap.get(DcMotorEx.class, BiobuzzRobotConstants.rollers);
 
-        flowerRamp = hardwareMap.get(Servo.class, "flowerRamp");
+        flowerRamp = new FlowerRamp(hardwareMap);
 
         transferRollers = hardwareMap.get(DcMotorEx.class, BiobuzzRobotConstants.transferRollers);
 
