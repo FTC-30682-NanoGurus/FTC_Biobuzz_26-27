@@ -318,15 +318,19 @@ public class NGMotor extends Subsystem {
         else if (error > RECOVERY_THRESHOLD) pTerm = error * kP_Recovery;
         else pTerm = error * kP_Stable;
 
-        // ---- I: original kI (usually 0) + hold integral that never runs while feeding -------
+        // ---- I: original kI (usually 0) + hold integral that freezes during ball dips -------
+        // The hold integral is frozen while |error| >= HOLD_I_BAND_TPS (a ball's dip) and for
+        // HOLD_I_HOLDOFF_S after it. Gaps between balls are shorter than the holdoff, so it cannot
+        // wind up mid-volley, but it keeps holding target once the balls are gone and RT is still
+        // held (previously it froze for the whole feed and the wheel drooped ~10 tps after a volley).
         if (Math.abs(error) < RECOVERY_THRESHOLD) flywheelIntegralSum += error * dt;
         else flywheelIntegralSum = 0;
         double maxISum = (kI != 0) ? 0.1 / kI : 0;
         flywheelIntegralSum = Range.clip(flywheelIntegralSum, -maxISum, maxISum);
         double iTerm = kI * flywheelIntegralSum;
-        if (feeding || Math.abs(error) >= FlywheelShotControl.HOLD_I_BAND_TPS) holdoffTimer.reset();
+        if (Math.abs(error) >= FlywheelShotControl.HOLD_I_BAND_TPS) holdoffTimer.reset();
         if (FlywheelShotControl.HOLD_INTEGRAL) {
-            if (!feeding && holdoffTimer.seconds() >= FlywheelShotControl.HOLD_I_HOLDOFF_S) {
+            if (holdoffTimer.seconds() >= FlywheelShotControl.HOLD_I_HOLDOFF_S) {
                 holdIntegral += FlywheelShotControl.HOLD_KI * error * dt;
                 double m = Math.abs(FlywheelShotControl.HOLD_I_MAX_POWER);
                 holdIntegral = Range.clip(holdIntegral, -m, m);

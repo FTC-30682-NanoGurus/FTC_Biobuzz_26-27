@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 980,
+        pollenFixedShootingVel = 940,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -83,10 +83,10 @@ public class BiobuzzRobotConstants {
         flowerRampLeft = "flowerRampLeft",
         flowerRampRight = "flowerRampRight";
     public static double
-        flowerRampStowedPos = 0.65,
-        flowerRampIntakePos = 0.0,
-        flowerRampRightStowedPos = 1.0 - 0.65,
-        flowerRampRightIntakePos = 1.0 - 0.0;
+        flowerRampStowedPos = 0.69,
+        flowerRampIntakePos = 0.04,
+        flowerRampRightStowedPos = 1.0 - 0.69,
+        flowerRampRightIntakePos = 1.0 - 0.04;
 
     /**
      * Every FLOWER intake in the autos ends with a straight forward drive of this many INCHES, at the
@@ -140,6 +140,14 @@ public class BiobuzzRobotConstants {
      */
     public static String colorSensor = "colorSensor";
 
+    /**
+     * Adafruit IR break beam RECEIVER (BeamBreak.java) that counts POLLEN, and the goBILDA dimmable
+     * indicator light that shows the count. Driver Station configuration: beamBreak as a "Digital
+     * Device" on a DIGITAL port, indicatorLight as a "Servo" (pulse width = brightness).
+     */
+    public static String beamBreak = "beamBreak";
+    public static String indicatorLight = "indicatorLight";
+
     /** How many artifacts must be counted before the intake lifter raises itself. */
     public static int artifactLiftCount = 4;
 
@@ -180,11 +188,11 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000494, //0.000422
+        pollenKF = 0.000492, //0.000510
         pollenKI = 0,
         pollenKD = 0,
-        pollenKpStable = 0.00067, //0.00065
-        pollenKpRecovery = 20, //O.00351
+        pollenKpStable = 0.0011, //0.00065
+        pollenKpRecovery = 90,  //O.00351
         pollenAlpha = 0.70,
         pollenRecoveryThreshold = 80.0; //80
 
@@ -203,8 +211,8 @@ public class BiobuzzRobotConstants {
      * NGMotor, so one pair serves both wheels; every opmode writes these into NGMotor at init.
      */
     public static double
-        flywheelKLoad = 2.5,  //0.50
-        flywheelKRamp = 5.0; //1.5
+        flywheelKLoad = 0.7,  //0.50
+        flywheelKRamp = 1.0; //1.5
 
     /** Velocity band counted as "at speed", TICKS/SECOND - the feed interlock. */
     public static double flywheelAtSpeedTolerance = 50.0;
@@ -215,7 +223,7 @@ public class BiobuzzRobotConstants {
     public static double
         intakePower = 1.0,
         intakeReversePower = -0.7,
-        transferPower = 0.7;
+        transferPower = 1.0;
 
     /**
      * Transfer motor power while it runs WITH the intake (carrying artifacts up to the closed gate),
@@ -223,7 +231,7 @@ public class BiobuzzRobotConstants {
      * (Intake2_0.collectToGate / collectFromFlower / feedPollen).
      */
     public static double
-        TRANSFER_INTAKE_POWER = 0.2, //0.35
+        TRANSFER_INTAKE_POWER = 0.25, //0.35
         TRANSFER_FEED_POWER = 1.0;
 
     /**
