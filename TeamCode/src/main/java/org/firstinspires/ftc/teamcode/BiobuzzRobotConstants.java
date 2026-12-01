@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 940,
+        pollenFixedShootingVel = 1050,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -188,7 +188,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000492, //0.000510
+        pollenKF = 0.000507, //0.000510
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065
@@ -231,7 +231,7 @@ public class BiobuzzRobotConstants {
      * (Intake2_0.collectToGate / collectFromFlower / feedPollen).
      */
     public static double
-        TRANSFER_INTAKE_POWER = 0.25, //0.35
+        TRANSFER_INTAKE_POWER = 0.22, //0.35
         TRANSFER_FEED_POWER = 1.0;
 
     /**
