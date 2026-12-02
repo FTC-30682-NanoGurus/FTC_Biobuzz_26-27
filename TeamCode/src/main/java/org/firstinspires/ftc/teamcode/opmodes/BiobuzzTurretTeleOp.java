@@ -73,7 +73,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  * GAMEPAD 2 (optional)
  *   A / B / RB / RT / dpad right / dpad up+down ... same as gamepad 1
  *   BACK ................ turret tracking off (motor braked at power 0) / back on
- *   X ................... reset the BEAM POLLEN count to 0 (fixes a miscount)
+ *   X ................... clear the BEAM state: count to 0 and the "blocked" light off
  *
  * INIT: B = RED alliance, X = BLUE (either pad).  gamepad2 Y = re-zero the turret (face it FORWARD).
  * </pre>
@@ -155,8 +155,26 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     /** After FULL, run the intake backwards this long, SECONDS (0 = no eject). */
     public static double FULL_EJECT_S = 1.5;
 
-    // ---- BEAM BREAK POLLEN counter + indicator light (BiobuzzRobotConstants.beamBreak / indicatorLight)
+    // ---- BEAM BREAK modes + indicator light (BiobuzzRobotConstants.beamBreak / indicatorLight) -----
     /**
+     * TWO INDEPENDENT MODES for the IR break beam, each with its own switch (both read live):
+     *
+     * BEAM_BLOCKED_MODE - "the beam has been blocked too long = robot full".
+     *   If the beam stays BROKEN for BEAM_BLOCKED_SEC without a break, the intake turns OFF and the
+     *   light turns ON (LIGHT_HOLD_POS) and STAYS on, even after the beam clears. Otherwise the light
+     *   is simply off - no flashes in this mode. Shooting clears it: as soon as RT actually feeds the
+     *   shooter the light goes off (and stays off through the volley). gamepad2 X also clears it.
+     *   One cut per block: A / RB can turn the intake back on, and it is cut again only after the
+     *   beam has cleared and then been blocked for BEAM_BLOCKED_SEC again.
+     */
+    public static boolean BEAM_BLOCKED_MODE = true;
+    public static double BEAM_BLOCKED_SEC = 1.0;
+
+    /**
+     * BEAM_COUNT_MODE - the pollen COUNTER below. Can run together with BEAM_BLOCKED_MODE: then
+     * either one can cut the intake, and the light is on while either says so (the count mode's
+     * flashes still show on top of an otherwise dark light).
+     *
      * Counts POLLEN with the IR break beam and shows it on the dimmable indicator light (the same
      * flash/hold scheme as BeamBreakCounterTeleOp). There is no B toggle here - B is intake reverse -
      * so the direction comes from what the robot is doing when the beam breaks:
@@ -172,7 +190,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * for FULL_EJECT_S, like the old distance-sensor counter - off by default, because with
      * BEAM_COUNT_DOWN_WHILE_REVERSING anything it pushes back out through the beam is counted down.
      */
-    public static boolean BEAM_COUNTER_ENABLED = true;
+    public static boolean BEAM_COUNT_MODE = false;
     public static int BEAM_FULL_COUNT = 4;
     public static boolean BEAM_FULL_STOPS_INTAKE = true;
     public static boolean BEAM_FULL_EJECT = false;
@@ -517,12 +535,25 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
          * and IndicatorLight's color table is not used (as BeamBreakCounterTeleOp does it).
          */
         final IndicatorLight light;
+        String lightState = "idle";
+        private boolean countModeOn = false;
+        private long nowNs = 0;
+
+        // ---- BEAM_COUNT_MODE ----
         int total = 0;
         boolean countingDown = false;
         /** True only on the loop a pollen counted IN brought (or kept) the total at BEAM_FULL_COUNT. */
         boolean justFilled = false;
         private long flashUntilNs = 0;
-        String lightState = "idle";
+
+        // ---- BEAM_BLOCKED_MODE ----
+        /** Latched: the beam was blocked for BEAM_BLOCKED_SEC. Cleared only by a shot or gamepad2 X. */
+        boolean blocked = false;
+        /** True only on the loop the latch above was set - the loop to cut the intake on. */
+        boolean justBlocked = false;
+        private boolean blockTiming = false, blockFired = false;
+        private long blockSinceNs = 0;
+
         // break timing, to see whether the loop is fast enough to catch every pollen
         private long breakStartNs = 0;
         private boolean haveBreakStart = false;
@@ -538,19 +569,33 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             return total >= Math.max(1, BEAM_FULL_COUNT);
         }
 
-        /** Call ONCE per loop after the bulk cache is cleared. countDown = which way a break moves the total. */
-        void update(long nowNs, boolean countDown) {
+        /** How long the beam has been blocked right now, seconds (0 = clear or mode off). */
+        double blockedForSec() {
+            return blockTiming ? (nowNs - blockSinceNs) / 1e9 : 0.0;
+        }
+
+        /**
+         * Call ONCE per loop after the bulk cache is cleared, with at least one mode on.
+         * countDown = which way a break moves the count (count mode only).
+         */
+        void update(long nowNs, boolean countDown, boolean countMode, boolean blockedMode) {
+            this.nowNs = nowNs;
+            countModeOn = countMode;
             countingDown = countDown;
             justFilled = false;
+            justBlocked = false;
             beam.update();
+
             if (beam.justBroke()) {
-                if (countDown) {
-                    if (total > 0) total--;     // 0 is a floor - no negative totals
-                } else {
-                    total++;
-                    justFilled = full();        // a pollen came IN and the robot is now full
+                if (countMode) {
+                    if (countDown) {
+                        if (total > 0) total--;     // 0 is a floor - no negative totals
+                    } else {
+                        total++;
+                        justFilled = full();        // a pollen came IN and the robot is now full
+                    }
+                    flashUntilNs = nowNs + (long) (LIGHT_FLASH_SEC * 1e9);
                 }
-                flashUntilNs = nowNs + (long) (LIGHT_FLASH_SEC * 1e9);
                 breakStartNs = nowNs;
                 haveBreakStart = true;
             }
@@ -559,23 +604,38 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 if (shortestBreakMs == 0 || lastBreakMs < shortestBreakMs) shortestBreakMs = lastBreakMs;
                 haveBreakStart = false;
             }
-            // Full holds steady; a flash on top of the hold would be invisible, so hold wins.
-            boolean flashing = nowNs < flashUntilNs;
-            lightState = full() ? "HOLD (full)" : flashing ? "flash" : "idle";
-            setLight(full() ? LIGHT_HOLD_POS : flashing ? LIGHT_FLASH_POS : LIGHT_OFF_POS);
+
+            if (!blockedMode) {
+                blocked = false;
+                blockTiming = blockFired = false;
+            } else if (beam.isBroken()) {
+                if (!blockTiming) {
+                    blockTiming = true;
+                    blockSinceNs = nowNs;
+                } else if (!blockFired && nowNs - blockSinceNs >= (long) (BEAM_BLOCKED_SEC * 1e9)) {
+                    blockFired = true;              // one cut per continuous block
+                    blocked = true;
+                    justBlocked = true;
+                }
+            } else {
+                blockTiming = blockFired = false;   // beam clear: the latch stays, the timer restarts
+            }
+            refreshLight();
         }
 
         /**
-         * Count to 0 and the FULL hold off, this loop. Unlike reset() it keeps the beam's trip count
-         * and the break timing, which are diagnostics, not pollen in the robot.
+         * Call every loop while a volley is feeding. Always clears the BLOCKED latch (and restarts
+         * its timer, so pollen passing during the volley never trip it); clears the count too when
+         * resetCount (BEAM_RESET_ON_SHOT). Unlike reset() it keeps the break diagnostics.
          */
-        void clearCount() {
-            total = 0;
-            justFilled = false;
-            if (lightState.startsWith("HOLD")) {   // drop the full hold now, not next loop
-                lightState = "idle";
-                setLight(LIGHT_OFF_POS);
+        void shotFired(boolean resetCount) {
+            blocked = justBlocked = false;
+            blockTiming = blockFired = false;
+            if (resetCount) {
+                total = 0;
+                justFilled = false;
             }
+            refreshLight();
         }
 
         void reset() {
@@ -583,8 +643,19 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             total = 0;
             justFilled = false;
             flashUntilNs = 0;
+            blocked = justBlocked = false;
+            blockTiming = blockFired = false;
             haveBreakStart = false;
             lastBreakMs = shortestBreakMs = 0;
+            refreshLight();
+        }
+
+        /** Light ON while blocked (blocked mode) or full (count mode); count-mode flashes; else off. */
+        private void refreshLight() {
+            boolean fullHold = countModeOn && full();
+            boolean flashing = countModeOn && nowNs < flashUntilNs;
+            lightState = blocked ? "ON (beam blocked)" : fullHold ? "HOLD (full)" : flashing ? "flash" : "idle";
+            setLight(blocked || fullHold ? LIGHT_HOLD_POS : flashing ? LIGHT_FLASH_POS : LIGHT_OFF_POS);
         }
 
         /** IndicatorLight only writes to the hub when the position actually changes. */
@@ -598,24 +669,32 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             setLight(LIGHT_OFF_POS);
         }
 
-        void telemetry(double worstLoopMs) {
+        void telemetry(double worstLoopMs, boolean countMode, boolean blockedMode) {
             if (!beam.isConnected()) {
-                telemetry.addData("POLLEN (beam)", "BEAM MISSING - configure '" + BiobuzzRobotConstants.beamBreak
+                telemetry.addData("BEAM", "MISSING - configure '" + BiobuzzRobotConstants.beamBreak
                         + "' as a Digital Device on a digital port");
             } else {
-                telemetry.addData("POLLEN (beam)", "%d / %d%s   counting %s   beam %s", total, Math.max(1, BEAM_FULL_COUNT),
-                        full() ? (BEAM_FULL_STOPS_INTAKE ? "  FULL - intake stopped" : "  FULL") : "",
-                        countingDown ? "DOWN" : "UP", beam.isBroken() ? "BROKEN" : "clear");
-                if (beam.getSuppressedCount() > 0) {
-                    telemetry.addData("   suppressed", "%d (refractory %.0f ms)", beam.getSuppressedCount(),
-                            BeamBreak.REFRACTORY_SEC * 1000.0);
+                telemetry.addData("BEAM", "%s   modes: %s%s", beam.isBroken() ? "BROKEN" : "clear",
+                        blockedMode ? "BLOCKED " : "", countMode ? "COUNT" : "");
+                if (blockedMode) {
+                    telemetry.addData("   blocked", blocked ? "YES - intake stopped, light on until a shot"
+                            : String.format("no (blocked %.2f / %.2f s)", blockedForSec(), BEAM_BLOCKED_SEC));
                 }
-                if (shortestBreakMs > 0) {
-                    // A break must last about 2 loop periods (+ debounce) to be seen at all.
-                    double margin = worstLoopMs > 0 ? shortestBreakMs / worstLoopMs : Double.NaN;
-                    telemetry.addData("   break", "last %.0f ms  shortest %.0f ms  margin %.1fx%s",
-                            lastBreakMs, shortestBreakMs, margin,
-                            margin < 2.0 ? "  TOO TIGHT - pollen will be missed" : margin < 3.0 ? "  marginal" : "");
+                if (countMode) {
+                    telemetry.addData("   pollen count", "%d / %d%s   counting %s", total, Math.max(1, BEAM_FULL_COUNT),
+                            full() ? (BEAM_FULL_STOPS_INTAKE ? "  FULL - intake stopped" : "  FULL") : "",
+                            countingDown ? "DOWN" : "UP");
+                    if (beam.getSuppressedCount() > 0) {
+                        telemetry.addData("   suppressed", "%d (refractory %.0f ms)", beam.getSuppressedCount(),
+                                BeamBreak.REFRACTORY_SEC * 1000.0);
+                    }
+                    if (shortestBreakMs > 0) {
+                        // A break must last about 2 loop periods (+ debounce) to be seen at all.
+                        double margin = worstLoopMs > 0 ? shortestBreakMs / worstLoopMs : Double.NaN;
+                        telemetry.addData("   break", "last %.0f ms  shortest %.0f ms  margin %.1fx%s",
+                                lastBreakMs, shortestBreakMs, margin,
+                                margin < 2.0 ? "  TOO TIGHT - pollen will be missed" : margin < 3.0 ? "  marginal" : "");
+                    }
                 }
             }
             telemetry.addData("   light", !light.isConnected() ? "MISSING - configure '" + BiobuzzRobotConstants.indicatorLight
@@ -868,7 +947,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRampLeft + "' / '" + BiobuzzRobotConstants.flowerRampRight + "'");
             telemetry.addData("Intake current limiter", INTAKE_CURRENT_LIMIT_ENABLED
                     ? String.format("ON (%.2f A)", IntakeCurrentLimiter.FULL_CURRENT_AMPS) : "off");
-            if (BEAM_COUNTER_ENABLED) {
+            if (BEAM_COUNT_MODE || BEAM_BLOCKED_MODE) {
                 if (!beamCounter.beam.isConnected()) {
                     telemetry.addLine("BEAM BREAK MISSING: '" + BiobuzzRobotConstants.beamBreak + "' (Digital Device)");
                 } else {
@@ -1090,18 +1169,23 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             // a FULL count cuts the intake this same loop.
             if (gamepad2.x && !prevX2) beamCounter.reset();
             prevX2 = gamepad2.x;
-            if (BEAM_COUNTER_ENABLED) {
+            boolean beamCountMode = BEAM_COUNT_MODE, beamBlockedMode = BEAM_BLOCKED_MODE;
+            if (beamCountMode || beamBlockedMode) {
                 boolean countDown = (BEAM_COUNT_DOWN_WHILE_FEEDING && transferring)
                         || (BEAM_COUNT_DOWN_WHILE_REVERSING && (reverseHeld || ejecting));
-                beamCounter.update(nowNanos, countDown);
+                beamCounter.update(nowNanos, countDown, beamCountMode, beamBlockedMode);
                 // wasTransferring: true from the first feed of this volley until RT is released.
-                if (BEAM_RESET_ON_SHOT && wasTransferring) {
-                    beamCounter.clearCount();   // shot = robot empty; held at 0 through the volley
-                } else if (beamCounter.justFilled && BEAM_FULL_STOPS_INTAKE) {
-                    intakeOn = false;
-                    if (BEAM_FULL_EJECT && FULL_EJECT_S > 0) {
-                        ejecting = true;
-                        ejectTimer.reset();
+                if (wasTransferring) {
+                    // A shot clears BLOCKED always, and the count when BEAM_RESET_ON_SHOT.
+                    beamCounter.shotFired(beamCountMode && BEAM_RESET_ON_SHOT);
+                } else {
+                    if (beamBlockedMode && beamCounter.justBlocked) intakeOn = false;
+                    if (beamCountMode && beamCounter.justFilled && BEAM_FULL_STOPS_INTAKE) {
+                        intakeOn = false;
+                        if (BEAM_FULL_EJECT && FULL_EJECT_S > 0) {
+                            ejecting = true;
+                            ejectTimer.reset();
+                        }
                     }
                 }
             } else {
@@ -1138,6 +1222,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 putFlywheelGraph(packet::put, transferPower, loopMs);
                 packet.put("pollen count (beam)", beamCounter.total);
                 packet.put("beam broken", beamCounter.beam.isBroken() ? 1 : 0);
+                packet.put("beam blocked (latched)", beamCounter.blocked ? 1 : 0);
                 packet.addLine("Fast graph mode: text telemetry is on the Driver Hub (DASHBOARD_FAST_GRAPH)");
                 dashboard.sendTelemetryPacket(packet);
             }
@@ -1177,7 +1262,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                                 : reverseHeld ? "REVERSE (B held)"
                                 : ejecting ? String.format("EJECTING extra pollen (%.1f / %.1f s)", ejectTimer.seconds(), FULL_EJECT_S)
                                 : intakeOn ? "IN (A toggle)"
-                                : BEAM_COUNTER_ENABLED && BEAM_FULL_STOPS_INTAKE && beamCounter.full() ? "OFF - FULL (beam count), A turns it back on"
+                                : BEAM_BLOCKED_MODE && beamCounter.blocked ? "OFF - FULL (beam blocked), A turns it back on"
+                                : BEAM_COUNT_MODE && BEAM_FULL_STOPS_INTAKE && beamCounter.full() ? "OFF - FULL (beam count), A turns it back on"
                                 : INTAKE_CURRENT_LIMIT_ENABLED && intakeLimiter.isFull() ? "OFF - FULL (current limiter), A re-checks" : "off");
                 telemetry.addData("Intake current", INTAKE_CURRENT_LIMIT_ENABLED ? intakeLimiter.status() : "limiter off");
                 telemetry.addData("Transfer", transfer == null ? "MISSING"
@@ -1185,7 +1271,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                         : shootHeld ? "waiting for gate / wheel / turret"
                         : unjamming ? "REVERSE after release (unjam)"
                         : reverseHeld ? "REVERSE (B held)" : intakeOn ? "with intake" : "off"));
-                if (BEAM_COUNTER_ENABLED) beamCounter.telemetry(worstLoopMs);
+                if (BEAM_COUNT_MODE || BEAM_BLOCKED_MODE) beamCounter.telemetry(worstLoopMs, BEAM_COUNT_MODE, BEAM_BLOCKED_MODE);
                 if (POLLEN_COUNTER_ENABLED) {
                     telemetry.addData("POLLEN count", counter.sensor == null ? "SENSOR MISSING - " + counter.fault
                             : String.format("%d / %d%s", counter.count, POLLEN_FULL_COUNT, counter.count >= POLLEN_FULL_COUNT ? "  FULL" : ""));

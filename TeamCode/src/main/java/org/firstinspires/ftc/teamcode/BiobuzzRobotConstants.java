@@ -231,7 +231,7 @@ public class BiobuzzRobotConstants {
      * (Intake2_0.collectToGate / collectFromFlower / feedPollen).
      */
     public static double
-        TRANSFER_INTAKE_POWER = 0.22, //0.35
+        TRANSFER_INTAKE_POWER = 0.35, //0.22
         TRANSFER_FEED_POWER = 1.0;
 
     /**
