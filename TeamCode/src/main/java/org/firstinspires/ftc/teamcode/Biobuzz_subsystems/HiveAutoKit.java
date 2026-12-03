@@ -251,11 +251,11 @@ public class HiveAutoKit {
 
     /**
      * A turret volley: waits (at most {@link #AIM_WAIT_MAX_S}, or {@code maxWaitS}) for the turret to
-     * be ON TARGET inside its travel and the flywheel at speed, then one volley ({@link #transfer}).
+     * be ON TARGET inside its travel and the flywheel READY (as the teleop's gate), then one volley ({@link #transfer}).
      */
     public Action aimedShot(Turret turret, double maxWaitS) {
         return new SequentialAction(
-                waitUntil(() -> turret.onTarget() && !turret.wasLastCommandClamped() && intake.pollenAtSpeed(), maxWaitS),
+                waitUntil(() -> turret.onTarget() && !turret.wasLastCommandClamped() && intake.pollenReadyToShoot(), maxWaitS),
                 transfer());
     }
 

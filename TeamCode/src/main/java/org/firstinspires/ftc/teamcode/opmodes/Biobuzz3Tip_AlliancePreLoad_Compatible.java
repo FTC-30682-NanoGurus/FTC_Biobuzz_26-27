@@ -36,7 +36,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
 import java.util.Arrays;
 
 @Config
-@Autonomous
+@Autonomous(preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz3Tip_AlliancePreLoad_Compatible extends NGAutoOpMode{
     public static double MAX_WAIT_FOR_ALLIANCE_TIP_S = 4.2;
     public static double WALL_SET_DWELL_S = 0.25;

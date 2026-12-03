@@ -66,21 +66,28 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  *   A ................... intake + transfer on/off     B (hold) ........ both reverse
  *                         (after the current limiter cut it: A turns it back on and re-checks)
  *   RB .................. flower ramp down/up (down also turns the intake on)
- *   Right trigger (hold)  SHOOT (wheel lock holds the spot while held)
+ *   Right trigger (hold)  SHOOT (wheel lock holds the spot while held; with AUTO_ALIGN_ENABLED the
+ *                         chassis turns onto our CELL and the gate waits for ON TARGET)
  *   Dpad right .......... flywheel on/off (keep it spinning between shots)
  *   Dpad up / down ...... flywheel target +/- VELOCITY_STEP (a trim on the table)
  *
  * GAMEPAD 2 (optional)
  *   A / B / RB / RT / dpad right / dpad up+down ... same as gamepad 1
- *   BACK ................ turret tracking off (motor braked at power 0) / back on
+ *   BACK ................ turret tracking off (motor braked at power 0) / back on;
+ *                         with AUTO_ALIGN_ENABLED: chassis auto-align off / back on
  *   X ................... clear the BEAM state: count to 0 and the "blocked" light off
  *
  * INIT: B = RED alliance, X = BLUE (either pad).  gamepad2 Y = re-zero the turret (face it FORWARD).
  * </pre>
  */
 @Config
-@TeleOp(name = "BioBuzz Turret TeleOp", group = "biobuzz")
+@TeleOp(name = BiobuzzTurretTeleOp.OPMODE_NAME, group = "!BioBuzz")
 public class BiobuzzTurretTeleOp extends LinearOpMode {
+    /**
+     * Name on the Driver Station. Every BIOBUZZ auto pre-selects it (preselectTeleOp), so it is
+     * already chosen when the auto ends; the "!BioBuzz" group sorts it above every other TeleOp.
+     */
+    public static final String OPMODE_NAME = "BioBuzz Turret TeleOp";
 
     public static double TELEMETRY_INTERVAL_MS = 200.0;
     /** TEMPORARY: no acceleration limits, linear sticks. See MecaTank.setFullSpeed. */
@@ -109,6 +116,13 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * (STRICT_READY and FEED_METERING are also in FlywheelShotControl; they work with this on or off.)
      */
     public static boolean SHOT_CONTROL_ENABLED = true;
+    /**
+     * SPIN-UP MODE: full power whenever the wheel is more than FlywheelSpinUp.ENTER_BELOW_TPS below
+     * target (from rest, or after the target was raised a lot) until it is about to reach target,
+     * then the normal control takes over. Never while feeding. Numbers under "FlywheelSpinUp". Read live.
+     * The autos use the same switch (Intake2_0).
+     */
+    public static boolean SPIN_UP_MODE = true;
 
     // ---- FTC Dashboard graphs ------------------------------------------------------------------
     /**
@@ -123,7 +137,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- gate / transfer -----------------------------------------------------------------------
     /** Gate swing timing (no position feedback): REV Smart Robot Servo ~0.17 s per 60 deg on 5 V. */
-    public static double GATE_SEC_PER_60_DEG = 0.17;
+    public static double GATE_SEC_PER_60_DEG = 0.40;
     public static double GATE_RANGE_DEG = 180.0;
     public static double GATE_SETTLE_MARGIN_MS = 40.0;
     public static boolean TRANSFER_REVERSE_ON_RELEASE = true;
@@ -217,6 +231,25 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     /** The gate waits for the turret to be ON TARGET (TurretConstants.AIM_READY_TOLERANCE_DEG). */
     public static boolean GATE_WAITS_FOR_TURRET = false;
 
+    // ---- chassis auto-align (as BiobuzzPollenTeleOp) ---------------------------------------------
+    /**
+     * AUTO-ALIGN while RT is held: the CHASSIS turns to aim at our CELL (HiveAligner.turnRate -
+     * odometry runs the heading loop, the camera only corrects where the CELL is, if CAMERA_ENABLED),
+     * exactly as BiobuzzPollenTeleOp did, and the gate waits for ON TARGET before the first artifact.
+     * With the wheel lock it aims in place; without it the left stick still translates.
+     * While it is on the turret is HELD STRAIGHT FORWARD (turret 0) and does not track, so the chassis
+     * alone does the aiming (TURRET_TRACKING_ENABLED is ignored). gamepad2 BACK switches it off / on
+     * during the match (RT then shoots straight ahead without aiming). Read live.
+     */
+    public static boolean AUTO_ALIGN_ENABLED = false;
+    /**
+     * Copy the shot geometry the chassis aim needs from TurretConstants every loop (turret held at
+     * 0): HiveAligner.LAUNCHER_YAW_DEG = TURRET_MOUNT_OFFSET_DEG and the exit offsets from
+     * TURRET_PIVOT_X/Y_IN + TURRET_SHOT_LATERAL_IN, so one measurement serves both aiming modes.
+     * false = use HiveAligner's own LAUNCHER_* values as set on the dashboard.
+     */
+    public static boolean ALIGN_GEOMETRY_FROM_TURRET = true;
+
     // ---- wheel lock / drive while aiming ---------------------------------------------------------
     /** While RT is held the robot holds the spot where RT was pressed against pushes. */
     public static boolean WHEEL_LOCK_ENABLED = false;
@@ -266,6 +299,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private final ElapsedTime ejectTimer = new ElapsedTime();
 
     private boolean trackingOffByDriver = false;
+    /** Chassis auto-align is aiming this loop (AUTO_ALIGN_ENABLED, RT held, not switched off). */
+    private boolean alignActive = false;
     /** This loop's turret aim: unclamped wanted angle (NaN = no target) and the chassis excess. */
     private double aimWantDeg = Double.NaN, aimExcessDeg = 0.0, hiveDistanceIn = Double.NaN;
     private String aimNote = "";
@@ -314,6 +349,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 m.setDirection(reversed ? DcMotor.Direction.REVERSE : DcMotor.Direction.FORWARD);
                 m.setTelemetryEnabled(false);
                 m.setShotControl(SHOT_CONTROL_ENABLED);
+                m.setSpinUpMode(SPIN_UP_MODE);
             } catch (Exception e) {
                 m = null;
                 fault = "'" + BiobuzzRobotConstants.pollenFlywheel + "' not in the configuration";
@@ -427,6 +463,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             feeding = loading;
             if (motor == null || armedThisLoop) return;
             motor.setShotControl(SHOT_CONTROL_ENABLED);
+            motor.setSpinUpMode(SPIN_UP_MODE);
             if (spinningUp) {
                 motor.targetVelocity = target;
                 motor.updateFlywheels(feeding);
@@ -710,6 +747,16 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         aimWantDeg = Double.NaN;
         aimExcessDeg = 0.0;
         hiveDistanceIn = Double.NaN;
+        if (AUTO_ALIGN_ENABLED) {
+            turret.setTarget(0.0, 0.0);
+            turret.update();
+            if (ALIGN_GEOMETRY_FROM_TURRET) copyAlignGeometry();
+            hiveDistanceIn = aligner.distanceToHive(pose);
+            aimNote = trackingOffByDriver ? "AUTO-ALIGN OFF (gamepad2 BACK) - turret forward, RT shoots straight"
+                    : "AUTO-ALIGN - turret held forward, RT turns the chassis onto the CELL"
+                    + (turret.onTarget() ? "" : " (turret centring)");
+            return;
+        }
         if (!tracking) {
             turret.setManualPower(0.0);
             turret.update();
@@ -744,8 +791,25 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                         : turret.onTarget() ? "  ON TARGET" : "  aiming");
     }
 
-    /** Turret aim allows the gate to open. */
+    /** HiveAligner's shot geometry for a turret held at 0, from TurretConstants. */
+    private static void copyAlignGeometry() {
+        double psi = Math.toRadians(TurretConstants.TURRET_MOUNT_OFFSET_DEG);
+        double lat = TurretConstants.TURRET_SHOT_LATERAL_IN;
+        HiveAligner.LAUNCHER_YAW_DEG = TurretConstants.TURRET_MOUNT_OFFSET_DEG;
+        // HiveAligner aims the line leaving (x, y) at yaw psi; a line through the pivot shifted
+        // "lat" to the left of the barrel is the same line leaving these coordinates.
+        HiveAligner.LAUNCHER_OFFSET_Y_IN = TurretConstants.TURRET_PIVOT_Y_IN + lat * Math.cos(psi);
+        HiveAligner.POLLEN_LAUNCHER_OFFSET_X_IN = TurretConstants.TURRET_PIVOT_X_IN - lat * Math.sin(psi)
+                + TurretConstants.TURRET_EXIT_FORWARD_IN * Math.cos(psi);
+    }
+
+    /** Turret aim (or the chassis auto-align) allows the gate to open. */
     private boolean aimReady() {
+        if (alignActive) {
+            // As BiobuzzPollenTeleOp: wait for ON TARGET once a CELL is known (none known = shoot).
+            return !aligner.hasTarget() || aligner.onTarget();
+        }
+        if (AUTO_ALIGN_ENABLED) return true;
         if (!GATE_WAITS_FOR_TURRET) return true;
         boolean tracking = TURRET_TRACKING_ENABLED && !trackingOffByDriver && aligner != null;
         if (!tracking || Double.isNaN(aimWantDeg)) return true;
@@ -755,7 +819,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     // =============================================================================================
     // Drive while RT is held: wheel lock and/or chassis assist for an out-of-travel aim
     // =============================================================================================
-    private void driveShotHold(Pose2d pose, boolean lockOn, boolean moveWhileAiming, double dt) {
+    private void driveShotHold(Pose2d pose, boolean lockOn, boolean moveWhileAiming, boolean alignOn, double dt) {
         double x = pose.position.x, y = pose.position.y, h = pose.heading.toDouble();
         if (lockOn && moveWhileAiming) {
             double speed = AIMING_DRIVE_MAX_IN_S * (gamepad1.left_bumper ? MecaTank.PRECISION_SCALE : 1.0);
@@ -803,9 +867,12 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             cmdVy += ddy;
         }
 
-        double turn;
+        double turn = alignOn ? aligner.turnRate(pose, cmdVx, cmdVy, dt, !pollen.ready) : Double.NaN;
         boolean assist = Math.abs(aimExcessDeg) > 1e-6;
-        if (assist) {
+        if (!Double.isNaN(turn)) {
+            // Aiming turns the robot about its centre: the held spot stays, its heading follows the aim.
+            if (lockOn) holdPose = new Pose2d(holdPose.position, h);
+        } else if (assist) {
             turn = Range.clip(TurretConstants.TURRET_CHASSIS_ASSIST_KP * Math.toRadians(aimExcessDeg),
                     -TurretConstants.TURRET_CHASSIS_ASSIST_MAX, TurretConstants.TURRET_CHASSIS_ASSIST_MAX);
             if (lockOn) holdPose = new Pose2d(holdPose.position, h);
@@ -822,7 +889,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                         : "WHEELS LOCKED, %.2f in off the spot%s", Math.hypot(holdPose.position.x - x, holdPose.position.y - y),
                 moveWhileAiming && !slowEnoughToFeed && (!pollen.ready || PAUSE_FEED_WHEN_TOO_FAST) ? ", TOO FAST TO START FEEDING" : "")
                 : "driving with the left stick")
-                + (assist ? String.format(", chassis turning %.0f deg for the turret", aimExcessDeg) : "");
+                + (assist ? String.format(", chassis turning %.0f deg for the turret", aimExcessDeg) : "")
+                + (alignOn ? (aligner.hasTarget() ? (aligner.onTarget() ? ", ON TARGET" : ", aligning")
+                        : ", no CELL known - heading held") : "");
 
         double c = Math.cos(h), sn = Math.sin(h);
         HiveAligner.driveRobotVelocity(mecaTank, c * cmdVx + sn * cmdVy, -sn * cmdVx + c * cmdVy, turn);
@@ -860,6 +929,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             out.put("fw F term", m.getLastFTerm());
             out.put("fw hold integral", m.getHoldIntegral());
             out.put("fw brake", m.isBrakeActive() ? 1 : 0);
+            out.put("fw spin-up", m.isSpinningUp() ? 1 : 0);
             out.put("fw ball count", m.getBallCount());
             out.put("fw dip now", m.getCurrentDipDepth());
             out.put("fw last dip", m.getLastDipDepth());
@@ -940,6 +1010,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                     : "set at INIT - turret must face FORWARD (gamepad2 Y re-zeroes)");
             telemetry.addData("Turret angle", "%.1f deg (travel +-%.0f)", turret.getAngleDeg(), Turret.maxAngleDeg());
             telemetry.addData("Camera", CAMERA_ENABLED ? aligner.cameraState() : "off (odometry + surveyed CELLS)");
+            telemetry.addData("Aiming", AUTO_ALIGN_ENABLED ? "CHASSIS AUTO-ALIGN on RT (turret held forward)"
+                    : TURRET_TRACKING_ENABLED ? "turret tracking" : "none (turret braked)");
             if (!turret.isHardwareOk()) telemetry.addLine("TURRET MISSING: " + turret.getHardwareFault());
             if (pollen.motor == null) telemetry.addLine("POLLEN FLYWHEEL MISSING: " + pollen.fault);
             if (transfer == null) telemetry.addLine("TRANSFER MOTOR MISSING: '"
@@ -1043,7 +1115,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             boolean lockOn = WHEEL_LOCK_ENABLED && shootHeld;
             boolean moveWhileAiming = DRIVE_WHILE_AIMING_ENABLED && lockOn;
             boolean needAssist = shootHeld && Math.abs(aimExcessDeg) > 1e-6;
-            if (lockOn || needAssist) {
+            alignActive = AUTO_ALIGN_ENABLED && shootHeld && !trackingOffByDriver;
+            if (lockOn || needAssist || alignActive) {
                 if (!shotHoldActive) {
                     shotHoldActive = true;
                     holdPose = pose;
@@ -1055,8 +1128,12 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                     stickVy = 0;
                     slowEnoughToFeed = true;
                 }
-                driveShotHold(pose, lockOn, moveWhileAiming, dt);
+                // engage on RT, release if gamepad2 BACK switches it off while RT is still held
+                if (alignActive && !aligner.engaged()) aligner.engage(pose, velRobot);
+                else if (!alignActive && aligner.engaged()) aligner.release();
+                driveShotHold(pose, lockOn, moveWhileAiming, alignActive, dt);
             } else {
+                if (aligner.engaged()) aligner.release();
                 if (shotHoldActive) {
                     shotHoldActive = false;
                     mecaTank.resetSmoothDriveState(velRobot);

@@ -13,7 +13,7 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import org.firstinspires.ftc.teamcode.library.NGAutoOpMode;
 
 @Config
-@Autonomous
+@Autonomous(preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz_Park_Auto extends NGAutoOpMode {
 
     public static double START_X = -60;

@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 1050,
+        pollenFixedShootingVel = 720,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -188,7 +188,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000507, //0.000510
+        pollenKF = 0.000541, //0.000510
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065
@@ -211,8 +211,8 @@ public class BiobuzzRobotConstants {
      * NGMotor, so one pair serves both wheels; every opmode writes these into NGMotor at init.
      */
     public static double
-        flywheelKLoad = 0.7,  //0.50
-        flywheelKRamp = 1.0; //1.5
+        flywheelKLoad = 0.70,  //0.70
+        flywheelKRamp = 0.40; //1.0
 
     /** Velocity band counted as "at speed", TICKS/SECOND - the feed interlock. */
     public static double flywheelAtSpeedTolerance = 50.0;
@@ -231,7 +231,7 @@ public class BiobuzzRobotConstants {
      * (Intake2_0.collectToGate / collectFromFlower / feedPollen).
      */
     public static double
-        TRANSFER_INTAKE_POWER = 0.35, //0.22
+        TRANSFER_INTAKE_POWER = 0.27, //0.22
         TRANSFER_FEED_POWER = 1.0;
 
     /**
@@ -248,12 +248,19 @@ public class BiobuzzRobotConstants {
     public static double preloadSpinUpMaxS = 1.0;
 
     /**
+     * Every auto volley (Intake2_0.feedPollen) waits, as BiobuzzTurretTeleOp does, for the wheel to be
+     * READY (FlywheelShotControl strict band) before opening the gate and again before feeding - but
+     * never longer than this in total, SECONDS, so a slow wheel cannot stall an auto.
+     */
+    public static double shotReadyMaxWaitS = 0.5;
+
+    /**
      * Gate swing timing for the autos (BiobuzzPollenTeleOp uses the same numbers): the servo has no
      * position feedback, so "open" is timed from its speed - REV Smart Robot Servo, ~0.17 s per 60
      * degrees on the hub's 5 V port, over a 180-degree range - plus a margin.
      */
-    public static double gateSecPer60Deg = 0.17;
-    public static double gateSettleMarginS = 0.04;
+    public static double gateSecPer60Deg = 0.25;
+    public static double gateSettleMarginS = 0.40;
 
     /** Time for the gate to swing between these two positions (0..1 over 180 degrees), SECONDS. */
     public static double gateTravelS(double fromPos, double toPos) {

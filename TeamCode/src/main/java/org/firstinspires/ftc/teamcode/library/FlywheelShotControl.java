@@ -5,7 +5,8 @@ import com.acmerobotics.dashboard.config.Config;
 /**
  * RAPID-FIRE CONSISTENCY for the flywheel: every on/off switch and number for the shot-control
  * features NGMotor.updateFlywheels runs when an opmode calls {@code NGMotor.setShotControl(true)}
- * (BiobuzzTurretTeleOp does; the autos and other teleops still run the old kLoad/kRamp law untouched).
+ * (BiobuzzTurretTeleOp and the BIOBUZZ autos through Intake2_0, both switched by
+ * BiobuzzTurretTeleOp.SHOT_CONTROL_ENABLED; other teleops still run the old kLoad/kRamp law untouched).
  * All live-tunable on FTC Dashboard under "FlywheelShotControl".
  *
  * WHY THE OLD LAW OVERSHOOTS: the load term kLoad + kRamp * seconds is OPEN LOOP - it only knows how
@@ -56,7 +57,7 @@ public class FlywheelShotControl {
     // ---- 2. predictive cutoff -------------------------------------------------------------------
     public static boolean LOAD_PREDICTIVE_CUTOFF = true;
     /** How far ahead to predict the wheel speed for the cutoff, SECONDS (raise if it still overshoots). */
-    public static double LOOKAHEAD_S = 0.05; //0.026 / 0.035
+    public static double LOOKAHEAD_S = 0.06; //0.026 / 0.035
     /** EMA weight for the acceleration estimate (0..1, higher = faster but noisier). */
     public static double ACCEL_ALPHA = 0.45;
 

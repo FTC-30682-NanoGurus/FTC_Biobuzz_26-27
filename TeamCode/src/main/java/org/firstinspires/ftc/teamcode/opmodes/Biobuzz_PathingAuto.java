@@ -67,7 +67,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  * from FTC Dashboard and all 14 paths re-solve. Nothing is hardcoded inside a trajectory.
  */
 @Config
-@Autonomous(name = "BIOBUZZ Pathing Auto", group = "biobuzz")
+@Autonomous(name = "BIOBUZZ Pathing Auto", group = "biobuzz", preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz_PathingAuto extends LinearOpMode {
 
     // ============================================================================================

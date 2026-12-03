@@ -30,7 +30,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
 import java.util.Arrays;
 
 @Config
-@Autonomous
+@Autonomous(preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz_2_Tip_TurretAuto extends NGAutoOpMode {
     public static double WALL_SET_DWELL_S = 0.25;
     public static double TIP_START_WAIT_S = 3.5;

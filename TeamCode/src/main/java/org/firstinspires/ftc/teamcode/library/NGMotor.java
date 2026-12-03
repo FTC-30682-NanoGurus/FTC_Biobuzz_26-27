@@ -177,6 +177,48 @@ public class NGMotor extends Subsystem {
         shotControl = on;
     }
     public boolean isShotControl() { return shotControl; }
+
+    // =============================================================================================
+    // SPIN-UP MODE (FlywheelSpinUp): full power until the wheel is about to reach target. Off by
+    // default; works with both control laws.
+    // =============================================================================================
+    private boolean spinUpMode = false, spinningUp = false, spinFirstLoop = true;
+    private double spinPrevSmooth = 0.0, spinAccel = 0.0;
+    private int spinLoops = 0;
+
+    /** true = full power from rest until the predicted speed is within FlywheelSpinUp.EXIT_BELOW_TPS of target. */
+    public void setSpinUpMode(boolean on) {
+        if (on == spinUpMode) return;
+        spinUpMode = on;
+        spinningUp = false;
+        spinFirstLoop = true;
+    }
+    public boolean isSpinningUp() { return spinningUp; }
+
+    /** Updates the spin-up state from this loop's filtered speed; true = send full power this loop. */
+    private boolean spinUpActive(double smooth, double dt, double target, boolean feeding) {
+        if (spinFirstLoop || dt > 0.1 || spinPrevSmooth == 0.0) {
+            spinAccel = 0.0;
+            spinFirstLoop = false;
+            spinLoops = 0;
+        } else {
+            spinLoops++;
+            double a = Range.clip(FlywheelSpinUp.ACCEL_ALPHA, 0.0, 1.0);
+            spinAccel = a * ((smooth - spinPrevSmooth) / dt) + (1 - a) * spinAccel;
+        }
+        spinPrevSmooth = smooth;
+        if (!spinUpMode || !FlywheelSpinUp.ENABLED || feeding || target <= 0) {
+            spinningUp = false;
+            return false;
+        }
+        // the first few loops after a filter reset the filtered speed is still catching up with the
+        // real one, so its slope is not acceleration: no prediction until it has settled
+        double accel = spinLoops >= 3 ? Math.max(0.0, spinAccel) : 0.0;
+        double predicted = smooth + accel * FlywheelSpinUp.LOOKAHEAD_S;
+        if (!spinningUp && target - smooth > FlywheelSpinUp.ENTER_BELOW_TPS) spinningUp = true;
+        if (spinningUp && target - predicted <= FlywheelSpinUp.EXIT_BELOW_TPS) spinningUp = false;
+        return spinningUp;
+    }
     /** Forget the learned hold integral (e.g. after a big target change). */
     public void resetHoldIntegral() { holdIntegral = 0.0; }
 
@@ -271,6 +313,7 @@ public class NGMotor extends Subsystem {
         double compensatedPower = calculatedPower * (12.0 / currentVoltage);
 
         double finalPower = Range.clip(compensatedPower, -1.0, 1.0);
+        if (spinUpActive(smoothVelocity, loopTime, targetVelocity, isFeederActive)) finalPower = 1.0;
         pid_motor.setPower(finalPower);
         lastRaw = rawVelocity; lastSmooth = smoothVelocity; lastPredicted = smoothVelocity; lastErr = error;
         lastP = P_Term; lastI = I_Term; lastF = F_Term; lastLoad = Load_Term; lastLoadGate = 1.0;
@@ -370,6 +413,7 @@ public class NGMotor extends Subsystem {
         double power = (pTerm + iTerm + dTerm + fTerm + load) * (12.0 / volts);
         double minPower = target > 0 ? Math.max(-1.0, FlywheelShotControl.OVERSHOOT_MIN_POWER) : -1.0;
         power = Range.clip(power, minPower, 1.0);
+        if (spinUpActive(smooth, dt, target, feeding)) power = 1.0;
         pid_motor.setPower(power);
 
         // ---- ball detection on the raw speed (telemetry / graphs) ----------------------------

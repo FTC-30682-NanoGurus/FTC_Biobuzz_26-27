@@ -17,10 +17,12 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.BiobuzzRobotConstants;
 import org.firstinspires.ftc.teamcode.DECODERobotConstants;
+import org.firstinspires.ftc.teamcode.library.FlywheelShotControl;
 import org.firstinspires.ftc.teamcode.library.NGCRServo;
 import org.firstinspires.ftc.teamcode.library.NGMotor;
 import org.firstinspires.ftc.teamcode.library.NGMotorFlywheelTuner;
 import org.firstinspires.ftc.teamcode.library.NGServo;
+import org.firstinspires.ftc.teamcode.opmodes.BiobuzzTurretTeleOp;
 
 @Config
 public class Intake2_0 {
@@ -92,6 +94,11 @@ public class Intake2_0 {
         flywheels.setDirection(BiobuzzRobotConstants.pollenFlywheelReversed
                 ? DcMotor.Direction.REVERSE : DcMotor.Direction.FORWARD);
         pinFlywheelGains(flywheels, true);
+        // Full power from rest until the wheel is about to reach target (FlywheelSpinUp), so the
+        // wheel started at START is at speed as early as possible.
+        flywheels.setSpinUpMode(BiobuzzTurretTeleOp.SPIN_UP_MODE);
+        // Same control law as BiobuzzTurretTeleOp (FlywheelShotControl), re-read every loop.
+        flywheels.setShotControl(BiobuzzTurretTeleOp.SHOT_CONTROL_ENABLED);
 
         try {
             nectarFlywheel = new NGMotor(hardwareMap, telemetry, BiobuzzRobotConstants.nectarFlywheel);
@@ -190,10 +197,15 @@ public class Intake2_0 {
         setNectarVelocity(0);
     }
     public void runTransferRollers(double power){
+        unjamming = false;
+        setTransferPower(power);
+    }
+    private void setTransferPower(double power){
         transferRollers.setPower(power);
         if (interTransfer != null) interTransfer.setPower(power);
     }
     public void stopTransferRollers(){
+        unjamming = false;
         transferRollers.setPower(0);
         if (interTransfer != null) interTransfer.setPower(0);
     }
@@ -218,12 +230,20 @@ public class Intake2_0 {
             // boost ramps up across the entire transfer and drops back to zero right after.
             // The transfer also runs slowly while intaking (TRANSFER_INTAKE_POWER, collectToGate /
             // collectFromFlower); that must not trigger the load boost, so only a real feed counts.
+            flywheels.setShotControl(BiobuzzTurretTeleOp.SHOT_CONTROL_ENABLED);
+            flywheels.setSpinUpMode(BiobuzzTurretTeleOp.SPIN_UP_MODE);
             flywheels.updateFlywheels(feedingPollen
                     || (!intakingToGate && transferRollers.getPower() > 0.1));
+            updatePollenReady();
+            if (unjamming && unjamTimer.milliseconds() >= BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_MS) {
+                stopTransferRollers();
+            }
             if (nectarFlywheel != null) nectarFlywheel.updateFlywheels(feedingNectar);
             if (!turretAimedByAuto) turret.hold(turretHoldDeg);
 
             telemetry.addData("FW Current Vel", "%.1f", flywheels.getVelocity());
+            if (flywheels.isSpinningUp()) telemetry.addLine("FW spinning up (full power)");
+            telemetry.addData("FW ready", pollenReadyToShoot());
             if (nectarFlywheel != null) {
                 telemetry.addData("Nectar FW Current Vel", "%.1f", nectarFlywheel.getVelocity());
             }
@@ -325,6 +345,30 @@ public class Intake2_0 {
         return target > 0 && Math.abs(target - flywheels.getVelocity()) <= BiobuzzRobotConstants.flywheelAtSpeedTolerance;
     }
 
+    // ---- BiobuzzTurretTeleOp's ready check (Shooter.updateStrictReady), updated every loop -------
+    private final ElapsedTime strictBandTimer = new ElapsedTime(), looseBandTimer = new ElapsedTime();
+    private boolean pollenStrictReady = false;
+
+    /** As BiobuzzTurretTeleOp: FILTERED speed inside READY_TOLERANCE_TPS for READY_SETTLE_MS (or within the 50 tps band for READY_FALLBACK_MS). */
+    private void updatePollenReady() {
+        double target = flywheels.targetVelocity;
+        double err = Math.abs(target - NGMotorFlywheelTuner.getSmoothedVelocity(flywheels));
+        if (target <= 0 || err > FlywheelShotControl.READY_TOLERANCE_TPS) strictBandTimer.reset();
+        if (!pollenAtSpeed()) looseBandTimer.reset();
+        pollenStrictReady = target > 0
+                && (strictBandTimer.milliseconds() >= FlywheelShotControl.READY_SETTLE_MS
+                || looseBandTimer.milliseconds() >= FlywheelShotControl.READY_FALLBACK_MS);
+    }
+
+    /** The teleop's condition for opening the gate / starting the feed. */
+    public boolean pollenReadyToShoot() {
+        return FlywheelShotControl.STRICT_READY ? pollenStrictReady : pollenAtSpeed();
+    }
+
+    // ---- transfer reverse after the gate closes (BiobuzzTurretTeleOp TRANSFER_REVERSE_ON_RELEASE) --
+    private boolean unjamming = false;
+    private final ElapsedTime unjamTimer = new ElapsedTime();
+
     public Action waitForPollenSpeed(double maxS) {
         return new Action() {
             private long start = -1;
@@ -341,26 +385,86 @@ public class Intake2_0 {
     }
 
     /**
-     * One BIOBUZZ volley, as BiobuzzPollenTeleOp shoots: gate open, and once it has swung clear
-     * (BiobuzzRobotConstants.gateTravelS) the transfer at TRANSFER_FEED_POWER and the intake at
-     * transferPower if transferAlsoRunsIntake, for {@code time} seconds. Total: gate time + time.
+     * One BIOBUZZ volley, shot exactly as BiobuzzTurretTeleOp shoots with RT held:
+     *   1. gate stays closed until the wheel is READY (pollenReadyToShoot: strict band, as the teleop),
+     *   2. gate opens; the feed starts once it has swung clear (BiobuzzRobotConstants.gateTravelS)
+     *      AND the wheel is still ready - then it is latched for the rest of the volley,
+     *   3. transfer at TRANSFER_FEED_POWER (+ intake at transferPower if transferAlsoRunsIntake),
+     *      with FEED_METERING pauses when it is on, for {@code time} seconds,
+     *   4. gate closes, intake stops, and the transfer reverses for TRANSFER_RELEASE_REVERSE_MS
+     *      (TRANSFER_REVERSE_ON_RELEASE) in the background so nothing jams under the gate.
+     * Steps 1-2 never wait more than shotReadyMaxWaitS in total (an auto must not hang on a slow
+     * wheel). Total: ready wait + gate time + time.
      */
     public Action feedPollen(double time) {
-        return new SequentialAction(
-                new InstantAction(() -> openGate()),
-                // Nothing pushes until the gate has swung clear, as in BiobuzzPollenTeleOp.
-                new SleepAction(BiobuzzRobotConstants.gateTravelS(gateClosedPos, gateOpenPos)),
-                new InstantAction(() -> feedingPollen = true),
-                new InstantAction(() -> runTransferRollers(BiobuzzRobotConstants.TRANSFER_FEED_POWER)),
-                new InstantAction(() -> {
-                    if (BiobuzzRobotConstants.transferAlsoRunsIntake) runRollers(BiobuzzRobotConstants.transferPower);
-                }),
-                new SleepAction(time),
-                new InstantAction(() -> closeGate()),
-                new InstantAction(() -> stopTransferRollers()),
-                new InstantAction(() -> stopRollers()),
-                new InstantAction(() -> feedingPollen = false)
-        );
+        return new Action() {
+            private int stage = 0;
+            private final ElapsedTime waitTimer = new ElapsedTime(), gateTimer = new ElapsedTime(),
+                    feedTimer = new ElapsedTime(), meterTimer = new ElapsedTime();
+            private boolean meterPaused = false;
+
+            @Override
+            public boolean run(@NonNull TelemetryPacket p) {
+                boolean timedOut = stage > 0 && waitTimer.seconds() >= BiobuzzRobotConstants.shotReadyMaxWaitS;
+                if (stage == 0) {
+                    closeGate();
+                    runTransferRollers(0);
+                    waitTimer.reset();
+                    stage = 1;
+                    timedOut = false;
+                }
+                if (stage == 1) {
+                    if (!pollenReadyToShoot() && !timedOut) return true;
+                    openGate();
+                    gateTimer.reset();
+                    stage = 2;
+                }
+                if (stage == 2) {
+                    boolean clear = gateTimer.seconds() >= BiobuzzRobotConstants.gateTravelS(gateClosedPos, gateOpenPos);
+                    if (!clear || (!pollenReadyToShoot() && !timedOut)) return true;
+                    feedingPollen = true;
+                    meterPaused = false;
+                    feedTimer.reset();
+                    stage = 3;
+                }
+                if (feedTimer.seconds() < time) {
+                    meter();
+                    runTransferRollers(meterPaused ? FlywheelShotControl.FEED_PAUSE_POWER
+                            : BiobuzzRobotConstants.TRANSFER_FEED_POWER);
+                    if (BiobuzzRobotConstants.transferAlsoRunsIntake) {
+                        runRollers(meterPaused ? 0.0 : BiobuzzRobotConstants.transferPower);
+                    }
+                    return true;
+                }
+                closeGate();
+                stopRollers();
+                feedingPollen = false;
+                if (BiobuzzTurretTeleOp.TRANSFER_REVERSE_ON_RELEASE) {
+                    setTransferPower(-BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_POWER);
+                    unjamming = true;
+                    unjamTimer.reset();
+                } else {
+                    stopTransferRollers();
+                }
+                return false;
+            }
+
+            /** BiobuzzTurretTeleOp's Shooter.meterPause. */
+            private void meter() {
+                if (!FlywheelShotControl.FEED_METERING) {
+                    meterPaused = false;
+                    return;
+                }
+                double deficit = flywheels.targetVelocity - NGMotorFlywheelTuner.getSmoothedVelocity(flywheels);
+                if (!meterPaused && deficit > FlywheelShotControl.FEED_PAUSE_DROP_TPS) {
+                    meterPaused = true;
+                    meterTimer.reset();
+                } else if (meterPaused && (deficit <= FlywheelShotControl.FEED_RESUME_TPS
+                        || meterTimer.seconds() >= FlywheelShotControl.FEED_PAUSE_MAX_S)) {
+                    meterPaused = false;
+                }
+            }
+        };
     }
 
     public Action collect(double time) {

@@ -27,7 +27,7 @@ import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.AllianceSelector;
 import java.util.Arrays;
 
 @Config
-@Autonomous
+@Autonomous(preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz_Left_PreLoad_Auto extends NGAutoOpMode{
 
     public static double SHOOT_AT_S = 1;
