@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 720,
+        pollenFixedShootingVel = 750,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -188,7 +188,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000541, //0.000510
+        pollenKF = 0.000571, //0.000510
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065
@@ -245,7 +245,7 @@ public class BiobuzzRobotConstants {
     public static double flowerCollectTime = 2.5;
 
     /** Before the PRELOAD shot only, wait at most this long for the pollen flywheel to reach speed, SECONDS. */
-    public static double preloadSpinUpMaxS = 1.0;
+    public static double preloadSpinUpMaxS = 2.5;
 
     /**
      * Every auto volley (Intake2_0.feedPollen) waits, as BiobuzzTurretTeleOp does, for the wheel to be

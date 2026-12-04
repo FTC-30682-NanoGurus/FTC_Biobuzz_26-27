@@ -241,6 +241,11 @@ public class HiveWatcher {
                     .setOutputUnits(DistanceUnit.INCH, AngleUnit.DEGREES)
                     .setLensIntrinsics(TurretConstants.CAMERA_FX, TurretConstants.CAMERA_FY,
                             TurretConstants.CAMERA_CX, TurretConstants.CAMERA_CY)
+                    // No overlays: they only run while a camera stream is open (see SafeCameraStream).
+                    .setDrawTagID(false)
+                    .setDrawTagOutline(false)
+                    .setDrawAxes(false)
+                    .setDrawCubeProjection(false)
                     .build();
             processor.setDecimation(TurretConstants.APRILTAG_DECIMATION);
             portal = new VisionPortal.Builder()
@@ -249,7 +254,10 @@ public class HiveWatcher {
                     .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
                     .enableLiveView(false)
                     .addProcessor(processor)
+                    .addProcessor(stream)
                     .build();
+            // After build(): EasyOpenCV registers itself as the DS stream source while building.
+            stream.install();
             cameraNote = "opening";
         } catch (Exception e) {
             portal = null;
@@ -674,9 +682,12 @@ public class HiveWatcher {
      */
     public void startDashboardStream(int fps) {
         if (portal == null) return;
-        FtcDashboard.getInstance().startCameraStream(portal, fps);
+        FtcDashboard.getInstance().startCameraStream(stream, fps);
         dashboardStreaming = true;
     }
+
+    /** Serves the DS / Dashboard camera stream instead of EasyOpenCV, so opening it cannot stop the opmode. */
+    private final SafeCameraStream stream = new SafeCameraStream();
 
     public void close() {
         if (dashboardStreaming) {
@@ -684,11 +695,19 @@ public class HiveWatcher {
             dashboardStreaming = false;
         }
         if (portal == null) return;
-        try {
-            portal.close();
-        } catch (Exception ignored) {
-        }
+        // Closed on its own thread: VisionPortal.close() can block (it waits uninterruptibly for a
+        // camera that is still opening or wedged), and the opmode thread must finish within the SDK's
+        // 900 ms stop limit or the Robot Controller reports "OpMode stuck in stop()".
+        final VisionPortal closing = portal;
         portal = null;
+        Thread t = new Thread(() -> {
+            try {
+                closing.close();
+            } catch (Throwable ignored) {
+            }
+        }, "HiveWatcher camera close");
+        t.setDaemon(true);
+        t.start();
     }
 
     private Track track(Side s) {

@@ -26,6 +26,7 @@ import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IndicatorLight;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IntakeCurrentLimiter;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.LaunchVelocityTable;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.MecaTank;
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TransferJamGuard;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.Turret;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TurretConstants;
 import org.firstinspires.ftc.teamcode.library.BulkRead;
@@ -64,6 +65,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  *   LB (hold) precision                               Y field centric   X heading hold
  *   Dpad left ........... translation hold            Back / Options .. re-zero "forward"
  *   A ................... intake + transfer on/off     B (hold) ........ both reverse
+ *                         (a transfer jam while intaking switches the transfer off: A, B or RT clears it)
  *                         (after the current limiter cut it: A turns it back on and re-checks)
  *   RB .................. flower ramp down/up (down also turns the intake on)
  *   Right trigger (hold)  SHOOT (wheel lock holds the spot while held; with AUTO_ALIGN_ENABLED the
@@ -143,6 +145,16 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     public static boolean TRANSFER_REVERSE_ON_RELEASE = true;
     public static double TRANSFER_RELEASE_REVERSE_MS = 200;
     public static double TRANSFER_RELEASE_REVERSE_POWER = 1.0;
+    /**
+     * TRANSFER REVERSE BEFORE THE GATE OPENS: once RT is held and the wheel / aim are ready, the
+     * transfer first runs backwards for TRANSFER_PRE_OPEN_REVERSE_MS (gate still closed, at
+     * TRANSFER_RELEASE_REVERSE_POWER) to pull the pollen off the gate, THEN the gate opens, THEN the
+     * transfer feeds once the gate has swung clear. Keep it a little shorter than
+     * TRANSFER_RELEASE_REVERSE_MS. The BIOBUZZ autos use the same switch and time (Intake2_0.feedPollen).
+     * false = the gate opens straight away, as before. Read live.
+     */
+    public static boolean TRANSFER_REVERSE_BEFORE_OPEN = true;
+    public static double TRANSFER_PRE_OPEN_REVERSE_MS = 150;
 
     /**
      * INTAKE CURRENT LIMITER: turn the intake off when its current spikes to
@@ -153,6 +165,16 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * (or the counter) turns it off.
      */
     public static boolean INTAKE_CURRENT_LIMIT_ENABLED = false;
+    /**
+     * TRANSFER JAM GUARD: while the transfer runs at INTAKE speed (intake on with A - never while
+     * shooting, reversing or unjamming), a current at or above TransferJamGuard.JAM_CURRENT_AMPS for
+     * JAM_CONFIRM_MS switches the TRANSFER off (the intake rollers keep running unless
+     * TRANSFER_JAM_STOPS_INTAKE). It stays off until A (intake toggle), B (reverse, to clear the jam)
+     * or RT (shooting runs the transfer as usual). Thresholds live in TransferJamGuard. Read live.
+     */
+    public static boolean TRANSFER_JAM_GUARD_ENABLED = true;
+    /** A transfer jam also switches the intake off (A turns both back on). */
+    public static boolean TRANSFER_JAM_STOPS_INTAKE = false;
 
     /** Flip each motor relative to BiobuzzRobotConstants, for this opmode only. Read at INIT. */
     public static boolean
@@ -290,6 +312,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private final PollenCounter counter = new PollenCounter();
     private BeamPollenCounter beamCounter;
     private IntakeCurrentLimiter intakeLimiter;
+    private TransferJamGuard jamGuard;
+    /** Transfer switched off by the jam guard (until A, B or RT). */
+    private boolean transferJammed = false;
 
     private double lastTransferPower = Double.NaN, lastRollerPower = Double.NaN;
     private double velocityTrim = 0.0;
@@ -332,6 +357,10 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         double target;
         double velocity = 0.0;
         boolean spinningUp = false, ready = false, feeding = false, powerCut = true;
+        /** Transfer reversing before the gate opens (TRANSFER_REVERSE_BEFORE_OPEN); preReverseDone = finished for this RT press. */
+        boolean preReversing = false;
+        private boolean preReverseDone = false;
+        final ElapsedTime preReverseTimer = new ElapsedTime();
         private boolean armedThisLoop = false;
         /** Time the FILTERED speed has been inside READY_TOLERANCE_TPS / the 50 tps band. */
         final ElapsedTime strictBandTimer = new ElapsedTime(), looseBandTimer = new ElapsedTime();
@@ -416,8 +445,25 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             }
             if (!wantSpin && spinningUp) NGMotorFlywheelTuner.resetVelocityFilter(motor);
             spinningUp = wantSpin;
-            if (!spinningUp || !wantFeed) setGate(false);
-            else if (!gateOpen && readyToShoot() && aimReady) setGate(true);
+            if (!spinningUp || !wantFeed) {
+                setGate(false);
+                preReversing = false;
+                preReverseDone = false;
+            } else if (!gateOpen) {
+                boolean go = readyToShoot() && aimReady;
+                boolean wantPre = TRANSFER_REVERSE_BEFORE_OPEN && TRANSFER_PRE_OPEN_REVERSE_MS > 0;
+                if (preReversing) {
+                    // once started it always runs its full time, then the gate opens if still ready
+                    if (preReverseTimer.milliseconds() >= TRANSFER_PRE_OPEN_REVERSE_MS) {
+                        preReversing = false;
+                        preReverseDone = true;
+                    }
+                } else if (go && wantPre && !preReverseDone) {
+                    preReversing = true;
+                    preReverseTimer.reset();
+                }
+                if (!preReversing && go && (preReverseDone || !wantPre)) setGate(true);
+            }
             ready = gateOpen && (ready || (gateTimer.milliseconds() >= gateTravelMs() && readyToShoot()));
         }
 
@@ -482,6 +528,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
         void stop() {
             setGate(false);
+            preReversing = false;
+            preReverseDone = false;
             if (motor == null) return;
             spinningUp = false;
             ready = false;
@@ -496,7 +544,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 telemetry.addData("POLLEN", "MISSING - " + fault);
             } else {
                 telemetry.addData("POLLEN", "%s   target %.0f / actual %.0f tps   power %.2f",
-                        !spinningUp ? "idle" : feeding ? "FEEDING" : gateOpen && !ready ? "gate opening"
+                        !spinningUp ? "idle" : feeding ? "FEEDING" : preReversing ? "transfer reversing (gate opens next)"
+                                : gateOpen && !ready ? "gate opening"
                                 : atSpeed() ? "AT SPEED" : "spinning up",
                         target, velocity, motor.getPower());
             }
@@ -972,6 +1021,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         } catch (Exception e) {
             transfer = null;
         }
+        jamGuard = new TransferJamGuard(transfer);
         NGMotor.kLoad = BiobuzzRobotConstants.flywheelKLoad;
         NGMotor.kRamp = BiobuzzRobotConstants.flywheelKRamp;
         pollen = new Shooter(BiobuzzRobotConstants.pollenFlywheelReversed != REVERSE_FLYWHEEL,
@@ -1143,7 +1193,10 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             }
 
             // ---- intake / flower ramp ------------------------------------------------------------
-            if ((gamepad1.a && !prevA1) || (gamepad2.a && !prevA2)) intakeOn = !intakeOn;
+            if ((gamepad1.a && !prevA1) || (gamepad2.a && !prevA2)) {
+                intakeOn = !intakeOn;
+                transferJammed = false;
+            }
             prevA1 = gamepad1.a;
             prevA2 = gamepad2.a;
             boolean reverseHeld = gamepad1.b || gamepad2.b;
@@ -1271,12 +1324,21 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
             boolean unjamming = TRANSFER_REVERSE_ON_RELEASE && !shootHeld && pollen.closing();
             boolean meterPaused = pollen.meterPause(transferring);
+            // TRANSFER JAM GUARD: only while the transfer would run at intake speed (the last branch below)
+            if (shootHeld || reverseHeld || !TRANSFER_JAM_GUARD_ENABLED) transferJammed = false;
+            boolean intakeTransfer = intakeOn && !transferring && !pollen.preReversing && !shootHeld
+                    && !unjamming && !reverseHeld;
+            if (jamGuard.update(TRANSFER_JAM_GUARD_ENABLED && intakeTransfer && !transferJammed && transfer != null)) {
+                transferJammed = true;
+                if (TRANSFER_JAM_STOPS_INTAKE) intakeOn = false;
+            }
             double transferPower = transferring ? (meterPaused ? FlywheelShotControl.FEED_PAUSE_POWER
                     : BiobuzzRobotConstants.TRANSFER_FEED_POWER)
+                    : pollen.preReversing ? -TRANSFER_RELEASE_REVERSE_POWER
                     : shootHeld ? 0.0
                     : unjamming ? -TRANSFER_RELEASE_REVERSE_POWER
                     : reverseHeld ? -BiobuzzRobotConstants.TRANSFER_INTAKE_POWER
-                    : intakeOn ? BiobuzzRobotConstants.TRANSFER_INTAKE_POWER : 0.0;
+                    : intakeOn && !transferJammed ? BiobuzzRobotConstants.TRANSFER_INTAKE_POWER : 0.0;
             double rollerPower = transferring && BiobuzzRobotConstants.transferAlsoRunsIntake
                     ? (meterPaused ? 0.0 : BiobuzzRobotConstants.transferPower)
                     : reverseHeld ? BiobuzzRobotConstants.intakeReversePower
@@ -1343,11 +1405,19 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                                 : BEAM_COUNT_MODE && BEAM_FULL_STOPS_INTAKE && beamCounter.full() ? "OFF - FULL (beam count), A turns it back on"
                                 : INTAKE_CURRENT_LIMIT_ENABLED && intakeLimiter.isFull() ? "OFF - FULL (current limiter), A re-checks" : "off");
                 telemetry.addData("Intake current", INTAKE_CURRENT_LIMIT_ENABLED ? intakeLimiter.status() : "limiter off");
+                telemetry.addData("Transfer current", !TRANSFER_JAM_GUARD_ENABLED ? "jam guard off"
+                        : transferJammed ? String.format("JAMMED - transfer OFF (tripped at %.2f A, limit %.2f A) - A / B / RT clears",
+                        jamGuard.getTripAmps(), TransferJamGuard.JAM_CURRENT_AMPS)
+                        : Double.isNaN(jamGuard.getAmps()) ? String.format("-- A (limit %.2f A)", TransferJamGuard.JAM_CURRENT_AMPS)
+                        : String.format("%.2f A (limit %.2f A)", jamGuard.getAmps(), TransferJamGuard.JAM_CURRENT_AMPS));
                 telemetry.addData("Transfer", transfer == null ? "MISSING"
                         : String.format("%.2f  %s", transferPower, transferring ? "FEEDING"
+                        : pollen.preReversing ? "REVERSE before the gate opens"
                         : shootHeld ? "waiting for gate / wheel / turret"
                         : unjamming ? "REVERSE after release (unjam)"
-                        : reverseHeld ? "REVERSE (B held)" : intakeOn ? "with intake" : "off"));
+                        : reverseHeld ? "REVERSE (B held)"
+                        : intakeOn && transferJammed ? "OFF - JAMMED (A / B / RT clears)"
+                        : intakeOn ? "with intake" : "off"));
                 if (BEAM_COUNT_MODE || BEAM_BLOCKED_MODE) beamCounter.telemetry(worstLoopMs, BEAM_COUNT_MODE, BEAM_BLOCKED_MODE);
                 if (POLLEN_COUNTER_ENABLED) {
                     telemetry.addData("POLLEN count", counter.sensor == null ? "SENSOR MISSING - " + counter.fault

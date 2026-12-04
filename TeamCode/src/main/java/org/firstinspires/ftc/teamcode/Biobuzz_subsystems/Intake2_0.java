@@ -10,6 +10,7 @@ import com.acmerobotics.roadrunner.ParallelAction;
 import com.acmerobotics.roadrunner.SequentialAction;
 import com.acmerobotics.roadrunner.SleepAction;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
@@ -87,6 +88,12 @@ public class Intake2_0 {
         //interTransfer.setDirection(DcMotor.Direction.FORWARD);
         transferRollers.setDirection(BiobuzzRobotConstants.transferReversed
                 ? DcMotor.Direction.REVERSE : DcMotor.Direction.FORWARD);
+        DcMotorEx transferEx = null;
+        try {
+            transferEx = hardwareMap.get(DcMotorEx.class, BiobuzzRobotConstants.transferRollers);
+        } catch (Exception ignored) {
+        }
+        jamGuard = new TransferJamGuard(transferEx);
         NGMotor.kLoad = BiobuzzRobotConstants.flywheelKLoad;
         NGMotor.kRamp = BiobuzzRobotConstants.flywheelKRamp;
         flywheels.init();
@@ -235,6 +242,7 @@ public class Intake2_0 {
             flywheels.updateFlywheels(feedingPollen
                     || (!intakingToGate && transferRollers.getPower() > 0.1));
             updatePollenReady();
+            updateJamGuard();
             if (unjamming && unjamTimer.milliseconds() >= BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_MS) {
                 stopTransferRollers();
             }
@@ -244,6 +252,7 @@ public class Intake2_0 {
             telemetry.addData("FW Current Vel", "%.1f", flywheels.getVelocity());
             if (flywheels.isSpinningUp()) telemetry.addLine("FW spinning up (full power)");
             telemetry.addData("FW ready", pollenReadyToShoot());
+            if (transferJammed) telemetry.addData("Transfer", "JAMMED - off at %.2f A (intake keeps running)", jamGuard.getTripAmps());
             if (nectarFlywheel != null) {
                 telemetry.addData("Nectar FW Current Vel", "%.1f", nectarFlywheel.getVelocity());
             }
@@ -321,14 +330,56 @@ public class Intake2_0 {
      */
     public Action collectToGate(double time) {
         return new SequentialAction(
-                new InstantAction(() -> intakingToGate = true),
-                new InstantAction(() -> runRollers(1)),
-                new InstantAction(() -> runTransferRollers(BiobuzzRobotConstants.TRANSFER_INTAKE_POWER)),
+                new InstantAction(this::startIntakeToGate),
                 new SleepAction(time),
-                new InstantAction(() -> stopRollers()),
-                new InstantAction(() -> stopTransferRollers()),
-                new InstantAction(() -> intakingToGate = false)
+                new InstantAction(this::stopIntakeToGate)
         );
+    }
+
+    /**
+     * Intake on, as BiobuzzTurretTeleOp with A: rollers at intakePower and the transfer at
+     * TRANSFER_INTAKE_POWER carrying pollen up to the closed gate. Starting an intake clears an
+     * earlier transfer jam (as A does in the teleop).
+     */
+    private void startIntakeToGate() {
+        intakingToGate = true;
+        transferJammed = false;
+        jamGuard.reset();
+        runRollers(BiobuzzRobotConstants.intakePower);
+        runTransferRollers(BiobuzzRobotConstants.TRANSFER_INTAKE_POWER);
+    }
+
+    private void stopIntakeToGate() {
+        stopRollers();
+        stopTransferRollers();
+        intakingToGate = false;
+        jamGuard.reset();
+    }
+
+    // ---- BiobuzzTurretTeleOp's TRANSFER JAM GUARD (same switches and TransferJamGuard thresholds) ----
+    private final TransferJamGuard jamGuard;
+    /** Transfer switched off by the jam guard while intaking; cleared by the next intake or volley. */
+    private boolean transferJammed = false;
+
+    /**
+     * Every loop: while an intake runs the transfer at intake speed, a current at or above
+     * TransferJamGuard.JAM_CURRENT_AMPS for JAM_CONFIRM_MS stops the TRANSFER (pollen pressed against
+     * the closed gate) and the intake rollers keep running to collect the rest - unless
+     * BiobuzzTurretTeleOp.TRANSFER_JAM_STOPS_INTAKE. Exactly the teleop's rule.
+     */
+    private void updateJamGuard() {
+        if (!BiobuzzTurretTeleOp.TRANSFER_JAM_GUARD_ENABLED) transferJammed = false;
+        boolean watching = BiobuzzTurretTeleOp.TRANSFER_JAM_GUARD_ENABLED && intakingToGate && !transferJammed
+                && !feedingPollen && !unjamming && transferRollers.getPower() > 0.0;
+        if (jamGuard.update(watching)) {
+            transferJammed = true;
+            setTransferPower(0.0);
+            if (BiobuzzTurretTeleOp.TRANSFER_JAM_STOPS_INTAKE) stopRollers();
+        }
+    }
+
+    public boolean isTransferJammed() {
+        return transferJammed;
     }
 
     /** True while the transfer is only carrying artifacts up to the closed gate (not feeding a shot). */
@@ -387,6 +438,8 @@ public class Intake2_0 {
     /**
      * One BIOBUZZ volley, shot exactly as BiobuzzTurretTeleOp shoots with RT held:
      *   1. gate stays closed until the wheel is READY (pollenReadyToShoot: strict band, as the teleop),
+     *      then (TRANSFER_REVERSE_BEFORE_OPEN) the transfer runs backwards for TRANSFER_PRE_OPEN_REVERSE_MS
+     *      with the gate still closed, pulling the pollen off it,
      *   2. gate opens; the feed starts once it has swung clear (BiobuzzRobotConstants.gateTravelS)
      *      AND the wheel is still ready - then it is latched for the rest of the volley,
      *   3. transfer at TRANSFER_FEED_POWER (+ intake at transferPower if transferAlsoRunsIntake),
@@ -394,7 +447,7 @@ public class Intake2_0 {
      *   4. gate closes, intake stops, and the transfer reverses for TRANSFER_RELEASE_REVERSE_MS
      *      (TRANSFER_REVERSE_ON_RELEASE) in the background so nothing jams under the gate.
      * Steps 1-2 never wait more than shotReadyMaxWaitS in total (an auto must not hang on a slow
-     * wheel). Total: ready wait + gate time + time.
+     * wheel). Total: ready wait + pre-open reverse + gate time + time.
      */
     public Action feedPollen(double time) {
         return new Action() {
@@ -407,6 +460,9 @@ public class Intake2_0 {
             public boolean run(@NonNull TelemetryPacket p) {
                 boolean timedOut = stage > 0 && waitTimer.seconds() >= BiobuzzRobotConstants.shotReadyMaxWaitS;
                 if (stage == 0) {
+                    intakingToGate = false;
+                    transferJammed = false;
+                    jamGuard.reset();
                     closeGate();
                     runTransferRollers(0);
                     waitTimer.reset();
@@ -415,6 +471,19 @@ public class Intake2_0 {
                 }
                 if (stage == 1) {
                     if (!pollenReadyToShoot() && !timedOut) return true;
+                    if (BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN && BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS > 0) {
+                        setTransferPower(-BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_POWER);
+                        gateTimer.reset();
+                        stage = 4;
+                    } else {
+                        openGate();
+                        gateTimer.reset();
+                        stage = 2;
+                    }
+                }
+                if (stage == 4) {
+                    if (gateTimer.milliseconds() < BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS) return true;
+                    runTransferRollers(0);
                     openGate();
                     gateTimer.reset();
                     stage = 2;
@@ -483,13 +552,9 @@ public class Intake2_0 {
     public Action collectFromFlower(double time) {
         return new SequentialAction(
                 new InstantAction(() -> setFlowerRamp(BiobuzzRobotConstants.flowerRampIntakePos)),
-                new InstantAction(() -> intakingToGate = true),
-                new InstantAction(() -> runRollers(1)),
-                new InstantAction(() -> runTransferRollers(BiobuzzRobotConstants.TRANSFER_INTAKE_POWER)),
+                new InstantAction(this::startIntakeToGate),
                 new SleepAction(time),
-                new InstantAction(() -> stopRollers()),
-                new InstantAction(() -> stopTransferRollers()),
-                new InstantAction(() -> intakingToGate = false)
+                new InstantAction(this::stopIntakeToGate)
         );
     }
     /**
@@ -513,6 +578,8 @@ public class Intake2_0 {
      */
     public void stopAllFeeding() {
         feedingPollen = false;
+        intakingToGate = false;
+        transferJammed = false;
         feedingNectar = false;
         stopRollers();
         stopTransferRollers();

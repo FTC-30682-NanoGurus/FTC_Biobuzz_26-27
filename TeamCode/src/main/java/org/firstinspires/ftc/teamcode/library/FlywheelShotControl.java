@@ -44,9 +44,9 @@ public class FlywheelShotControl {
     // ---- 1. velocity-gated load boost ----------------------------------------------------------
     public static boolean LOAD_VELOCITY_GATE = true;
     /** Boost is fully off when the (predicted) wheel is within this of target, tps. */
-    public static double LOAD_CUTOFF_TPS = 15.0;
+    public static double LOAD_CUTOFF_TPS = 8.0;
     /** ...and ramps from 0 to full over this much more deficit, tps (full boost at cutoff + taper). */
-    public static double LOAD_TAPER_TPS = 10;
+    public static double LOAD_TAPER_TPS = 8.0;
     /**
      * kRamp's timer only counts while the boost is actually acting (wheel below target), so a long
      * gap between balls does not leave a huge ramp waiting for the next ball. false = seconds since
@@ -57,9 +57,9 @@ public class FlywheelShotControl {
     // ---- 2. predictive cutoff -------------------------------------------------------------------
     public static boolean LOAD_PREDICTIVE_CUTOFF = true;
     /** How far ahead to predict the wheel speed for the cutoff, SECONDS (raise if it still overshoots). */
-    public static double LOOKAHEAD_S = 0.06; //0.026 / 0.035
+    public static double LOOKAHEAD_S = 0.4; //0.026 / 0.035
     /** EMA weight for the acceleration estimate (0..1, higher = faster but noisier). */
-    public static double ACCEL_ALPHA = 0.45;
+    public static double ACCEL_ALPHA = 0.2;
 
     // ---- 3. overshoot brake ---------------------------------------------------------------------
     public static boolean OVERSHOOT_BRAKE = true;

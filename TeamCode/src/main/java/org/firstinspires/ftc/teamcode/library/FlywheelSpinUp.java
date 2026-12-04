@@ -29,9 +29,9 @@ public class FlywheelSpinUp {
     /** ...and ends once the PREDICTED speed is within this of target, tps. */
     public static double EXIT_BELOW_TPS = 5.0;
     /** How far ahead the speed is predicted (velocity + acceleration * this): covers the reading's lag, SECONDS. */
-    public static double LOOKAHEAD_S = 0.03;
+    public static double LOOKAHEAD_S = 0.0; //0.03
     /** Smoothing of the acceleration estimate, 0..1 (1 = raw, no smoothing). */
-    public static double ACCEL_ALPHA = 0.4;
+    public static double ACCEL_ALPHA = 0.15; //0.15
 
     private FlywheelSpinUp() { }
 }
