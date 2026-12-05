@@ -30,7 +30,7 @@ import java.util.Arrays;
 @Config
 @Autonomous(preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz_2_Tip_Auto extends NGAutoOpMode {
-    public static double WALL_SET_DWELL_S = 0.25;
+    public static double WALL_SET_DWELL_S = 0.40;
 
     @Override
     public void runOpMode() throws InterruptedException {
@@ -58,7 +58,7 @@ public class Biobuzz_2_Tip_Auto extends NGAutoOpMode {
                 turnRateVel
         ));
         double INTAKE_ZONE_Y = -48;
-        double INTAKE_VEL = 15;
+        double INTAKE_VEL = 8;
         VelConstraint cornerIntakeVel = (robotPose, _path, _disp) -> {
             boolean inIntakeZone = robotPose.position.x.value() > 50.0 && robotPose.position.y.value() < INTAKE_ZONE_Y;
             return inIntakeZone ? INTAKE_VEL : 60;
@@ -76,12 +76,12 @@ public class Biobuzz_2_Tip_Auto extends NGAutoOpMode {
         Pose2d beginPose = new Pose2d(61, -14, Math.toRadians(180));
         initAuto(beginPose);
 
-        Vector2d gardenEnd = new Vector2d(61, -61);
+        Vector2d gardenEnd = new Vector2d(63, -65);
 
         Pose2d leftShot = new Pose2d(-52, -14, Math.toRadians(0));
         Pose2d leftShotBack = new Pose2d(-52, -14, Math.toRadians(360));
-        Pose2d leftNear = new Pose2d(-55.46, -40.00, Math.toRadians(25.0));
-        Pose2d flowerOne = new Pose2d(-55, -22, Math.toRadians(180));
+        Pose2d leftNear = new Pose2d(-59.5, -35.0, Math.toRadians(25.0));
+        Pose2d flowerOne = new Pose2d(-54.5, -24, Math.toRadians(180));
         Pose2d flowerTwo = new Pose2d(24, -55, Math.toRadians(-90));
         Pose2d parkPose = new Pose2d(-49.5, -58, Math.toRadians(90));
 
@@ -100,8 +100,8 @@ public class Biobuzz_2_Tip_Auto extends NGAutoOpMode {
 
         Action wallSetToLeftNear = kit.withWallCollect(drive.actionBuilder(beginPose)
                 .setTangent(Math.toRadians(-135))
-                .splineToSplineHeading(new Pose2d(60, -36, Math.toRadians(270)), Math.toRadians(-90), maxVel, maxAccel)
-                .splineToConstantHeading(new Vector2d(61, -48), Math.toRadians(-90), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(60, -36, Math.toRadians(285)), Math.toRadians(-90), maxVel, maxAccel)
+                .splineToConstantHeading(new Vector2d(63, -41.5), Math.toRadians(-90), maxVel, maxAccel)
                 .splineToConstantHeading(gardenEnd, Math.toRadians(-90), maxIntakeVel, maxAccel)
                 .waitSeconds(WALL_SET_DWELL_S)
                 .setTangent(Math.toRadians(135))
@@ -115,7 +115,7 @@ public class Biobuzz_2_Tip_Auto extends NGAutoOpMode {
                 intake2_0.collectFromFlower(BiobuzzRobotConstants.flowerCollectTime));
 
         Action backToShoot = kit.departFlower(drive.actionBuilder(flowerOne), flowerOne)
-                .splineToSplineHeading(new Pose2d(-52, -14, Math.toRadians(1)), Math.toRadians(155), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(-52, -14, Math.toRadians(0)), Math.toRadians(155), maxVel, maxAccel)
                 .build();
 
         Action leftToFlowerTwo = kit.approachFlower(drive.actionBuilder(leftShotBack)

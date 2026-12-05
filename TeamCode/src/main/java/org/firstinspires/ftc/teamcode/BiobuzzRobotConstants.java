@@ -83,18 +83,17 @@ public class BiobuzzRobotConstants {
         flowerRampLeft = "flowerRampLeft",
         flowerRampRight = "flowerRampRight";
     public static double
-        flowerRampStowedPos = 0.69,
-        flowerRampIntakePos = 0.04,
-        flowerRampRightStowedPos = 1.0 - 0.69,
-        flowerRampRightIntakePos = 1.0 - 0.04;
-
+        flowerRampStowedPos = 1.0, //0.62
+        flowerRampIntakePos = 0.70,
+        flowerRampRightStowedPos = 1.0 - 1.0,
+        flowerRampRightIntakePos = 1.0 - 0.70;
     /**
      * Every FLOWER intake in the autos ends with a straight forward drive of this many INCHES, at the
      * intake heading, onto the FLOWER intake pose (HiveAutoKit.approachFlower / flowerRoute), so the
      * lowered ramp always meets the FLOWER head-on. The ramp is already lowered before this straight
      * starts. Set it longer than the lowered ramp reaches past where it first touches the FLOWER.
      */
-    public static double flowerApproachIn = 6.0;
+    public static double flowerApproachIn = 8.0;
     /**
      * After a FLOWER intake the ramp stays down until the robot has moved this many INCHES from the
      * FLOWER intake pose, so it never swings up into the FLOWER (HiveAutoKit.leaveFlower). Keep it
@@ -188,7 +187,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000571, //0.000510
+        pollenKF = 0.000501, //0.000520
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065
@@ -245,7 +244,7 @@ public class BiobuzzRobotConstants {
     public static double flowerCollectTime = 2.5;
 
     /** Before the PRELOAD shot only, wait at most this long for the pollen flywheel to reach speed, SECONDS. */
-    public static double preloadSpinUpMaxS = 2.5;
+    public static double preloadSpinUpMaxS = 4;
 
     /**
      * Every auto volley (Intake2_0.feedPollen) waits, as BiobuzzTurretTeleOp does, for the wheel to be

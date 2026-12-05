@@ -33,17 +33,19 @@ import javax.imageio.ImageIO;
 public class MeepMeepTestingNikhil {
     // Head-on FLOWER approach, as in the autos: BiobuzzRobotConstants.flowerApproachIn and
     // HiveAutoKit.flowerStaging / approachFlower. Keep in sync with those.
-    static final double FLOWER_APPROACH_IN = 6.0;
+    static final double FLOWER_APPROACH_IN = 8.0;
     // BiobuzzRobotConstants.cycleShootingTime: every volley (4 pollen) in every auto.
     static final double CYCLE_SHOOTING_TIME = 1.0;
     // BiobuzzRobotConstants.flowerCollectTime: every collectFromFlower in every BIOBUZZ auto.
     static final double FLOWER_COLLECT_TIME = 2.5;
     // BiobuzzRobotConstants.gateTravelS(closed 0.88 -> open 0.62): the transfer waits for the gate to swing open.
-    static final double GATE_OPEN_S = Math.abs(0.62 - 0.88) * 180.0 / 60.0 * 0.17 + 0.04;
+    static final double GATE_OPEN_S = Math.abs(0.62 - 0.88) * 180.0 / 60.0 * 0.25 + 0.40;
+    // BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS: the transfer reverses before the gate opens, every volley.
+    static final double PRE_OPEN_REVERSE_S = 0.15;
     // One volley as the autos run it: gate swing, then one cycle.
-    static final double VOLLEY_S = GATE_OPEN_S + CYCLE_SHOOTING_TIME;
+    static final double VOLLEY_S = PRE_OPEN_REVERSE_S + GATE_OPEN_S + CYCLE_SHOOTING_TIME;
     // BiobuzzRobotConstants.preloadSpinUpMaxS: the preload waits up to this for the flywheel (worst case shown).
-    static final double PRELOAD_SPINUP_S = 1.0;
+    static final double PRELOAD_SPINUP_S = 4.0;
     // Which autos to draw. PRELOAD = purple, 2 TIP AUTO (Biobuzz_2_Tip_Auto, no camera) = cyan.
     static final boolean SHOW_PRELOAD_AUTO = false;
     static final boolean SHOW_PARK_AUTO = false;
@@ -55,6 +57,14 @@ public class MeepMeepTestingNikhil {
     // Biobuzz_2_Tip_TurretAuto, both branches: magenta = preload TIPPED, green = preload did NOT tip. The turret
     // aims at the CELL the whole time, so the robot's heading is whatever drives fastest.
     static final boolean SHOW_TURRET_2TIP = true;
+    // Biobuzz_2_Tip_FlowerFirst_Auto (pink): preload, bottom FLOWER (24,-55) shot at leftNear, FLOWER 1 shot at
+    // (-52,-14), then the wall set only if the kit's time check allows it, then park in the zone's LEFT corner.
+    static final boolean SHOW_FLOWER_FIRST = true;
+    // Which wall-set choice to draw (the robot picks it at run time from the time left):
+    //   0 = no time: park straight from (-52,-14)  (what the offline timing predicts, parked ~22-23 s)
+    //   1 = intake the wall set, then park (garden -> above the zone's right side -> left corner)
+    //   2 = intake the wall set, shoot it at leftNear, then park
+    static final int FLOWER_FIRST_WALL_SET = 0;
     // Biobuzz_2_Tip_HiveAuto.TIP_START_WAIT_S: no tip start seen in this long after the preload = not tipped.
     static final double TIP_START_WAIT_S = 3.5;
     // How long after the preload volley the tip start is seen in the TIPPED branch (the wait ends right then).
@@ -346,6 +356,11 @@ public class MeepMeepTestingNikhil {
         RoadRunnerBotEntity twoTipAutoBot = new DefaultBotBuilder(meepMeep)
                 .setConstraints(50, 50, Math.toRadians(180), Math.toRadians(180), 15)
                 .setColorScheme(scheme(new Color(0, 70, 80), new Color(0, 200, 220), new Color(0, 70, 80), new Color(0, 230, 255)))
+                .build();
+
+        RoadRunnerBotEntity flowerFirstBot = new DefaultBotBuilder(meepMeep)
+                .setConstraints(50, 50, Math.toRadians(180), Math.toRadians(180), 15)
+                .setColorScheme(scheme(new Color(90, 0, 40), new Color(255, 80, 160), new Color(90, 0, 40), new Color(255, 110, 180)))
                 .build();
 
         RoadRunnerBotEntity turretTipBot = new DefaultBotBuilder(meepMeep)
@@ -980,6 +995,65 @@ public class MeepMeepTestingNikhil {
                 .strafeToConstantHeading(tPark, maxVel, maxAccel);
         turretNoTipBot.runAction(turretNoTip.build());
 
+        // FLOWER-FIRST 2 TIP (pink) - exactly Biobuzz_2_Tip_FlowerFirst_Auto, with the poses of the current
+        // Biobuzz_2_Tip_Auto. Every leg is prebuilt on the robot too, so this is the exact path.
+        VelConstraint ffGardenVel = new MinVelConstraint(Arrays.asList(
+                (VelConstraint) (robotPose, _path, _disp) -> robotPose.position.x.value() > 50.0 && robotPose.position.y.value() < -48 ? 8 : 60, maxVel));
+        Pose2d ffLeftNear = new Pose2d(-59.5, -35.0, Math.toRadians(25.0));
+        Pose2d ffLeftShot = new Pose2d(-52, -14, Math.toRadians(1));
+        Pose2d ffFlowerOne = new Pose2d(-54.5, -24, Math.toRadians(180));
+        Pose2d ffFlowerTwo = new Pose2d(24, -55, Math.toRadians(-90));
+        Pose2d ffPark = new Pose2d(-49.5, -58, Math.toRadians(90));
+        Vector2d ffGardenEnd = new Vector2d(63, -65);
+        double ffWallDwell = 0.40;   // WALL_SET_DWELL_S
+        TrajectoryActionBuilder flowerFirst = flowerFirstBot.getDrive().actionBuilder(new Pose2d(61, -14, Math.toRadians(180)))
+                    .waitSeconds(PRELOAD_SPINUP_S + VOLLEY_S)   // preload: up to 4 s spin-up, then the volley
+                    .setTangent(Math.toRadians(180))            // forward arc, heading follows the path
+                .splineTo(new Vector2d(36, -28), Math.toRadians(-140), maxVel, maxAccel)
+                .splineTo(flowerStaging(ffFlowerTwo).position, Math.toRadians(-90), maxVel, maxAccel)
+                .splineTo(ffFlowerTwo.position, Math.toRadians(-90), maxVel, maxAccel)
+                    .waitSeconds(FLOWER_COLLECT_TIME)   // bottom FLOWER
+                    .setTangent(Math.toRadians(90))
+                .splineToConstantHeading(new Vector2d(ffFlowerTwo.position.x, ffFlowerTwo.position.y + FLOWER_RAMP_CLEAR_IN), Math.toRadians(90), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(10, -40, Math.toRadians(0)), Math.toRadians(180), maxVel, maxAccel)
+                .splineToSplineHeading(ffLeftNear, Math.toRadians(165), maxVel, maxAccel)
+                    .waitSeconds(VOLLEY_S)   // bottom FLOWER volley at leftNear
+                    .setTangent(Math.toRadians(20))
+                .splineToSplineHeading(flowerStaging(ffFlowerOne), Math.toRadians(180), maxVel, maxAccel)
+                .splineToConstantHeading(ffFlowerOne.position, Math.toRadians(180), maxVel, maxAccel)
+                    .waitSeconds(FLOWER_COLLECT_TIME);
+        flowerFirst = departFlower(flowerFirst, ffFlowerOne, maxVel, maxAccel)
+                .splineToSplineHeading(ffLeftShot, Math.toRadians(150), maxVel, maxAccel)
+                    .waitSeconds(VOLLEY_S);   // FLOWER 1 volley at (-52,-14)
+        if (FLOWER_FIRST_WALL_SET == 0) {
+            flowerFirst = flowerFirst.setTangent(Math.toRadians(-90))   // parkFromShot
+                    .splineToSplineHeading(ffPark, Math.toRadians(-90), maxVel, maxAccel);
+        } else {
+            flowerFirst = flowerFirst.setTangent(Math.toRadians(-60))
+                    .splineToSplineHeading(new Pose2d(-33, -40, Math.toRadians(0)), Math.toRadians(0), maxVel, maxAccel)
+                    .splineToConstantHeading(new Vector2d(30, -40), Math.toRadians(0), maxVel, maxAccel)
+                    .splineToSplineHeading(new Pose2d(56, -34, Math.toRadians(285)), Math.toRadians(-45), maxVel, maxAccel)
+                    .splineToConstantHeading(new Vector2d(63, -41.5), Math.toRadians(-90), maxVel, maxAccel)
+                    .splineToConstantHeading(ffGardenEnd, Math.toRadians(-90), ffGardenVel, maxAccel)
+                    .waitSeconds(ffWallDwell)
+                    .setTangent(Math.toRadians(135))
+                    .splineToSplineHeading(new Pose2d(30, -40, Math.toRadians(360)), Math.toRadians(180), maxVel, maxAccel);
+            if (FLOWER_FIRST_WALL_SET == 2) {
+                flowerFirst = flowerFirst
+                        .splineToLinearHeading(new Pose2d(-33, -40, Math.toRadians(360)), Math.toRadians(180), maxVel, maxAccel)
+                        .splineToSplineHeading(ffLeftNear, Math.toRadians(180), maxVel, maxAccel)
+                        .waitSeconds(VOLLEY_S)   // wall-set volley at leftNear
+                        .setTangent(Math.toRadians(-60))   // parkFromNear
+                        .splineToSplineHeading(ffPark, Math.toRadians(-90), maxVel, maxAccel);
+            } else {
+                flowerFirst = flowerFirst
+                        .splineToLinearHeading(new Pose2d(-38, -40, Math.toRadians(360)), Math.toRadians(180), maxVel, maxAccel)
+                        .splineToSplineHeading(new Pose2d(-49.5, -50, Math.toRadians(90)), Math.toRadians(-90), maxVel, maxAccel)
+                        .splineToConstantHeading(ffPark.position, Math.toRadians(-90), maxVel, maxAccel);
+            }
+        }
+        flowerFirstBot.runAction(flowerFirst.build());
+
         // Load the 2026-27 BioBuzz field image from disk.
         // >>> Change this path to wherever you saved the BioBuzz field PNG. <<<
         //   Windows: "C:\\Users\\YourName\\Documents\\biobuzz_field.png"
@@ -1000,6 +1074,7 @@ public class MeepMeepTestingNikhil {
         if (SHOW_2TIP_HIVE_BRANCHES) meepMeep.addEntity(twoTipNoTipBot);
         if (SHOW_2TIP_AUTO) meepMeep.addEntity(twoTipAutoBot);
         if (SHOW_TURRET_2TIP) meepMeep.addEntity(turretTipBot).addEntity(turretNoTipBot);
+        if (SHOW_FLOWER_FIRST) meepMeep.addEntity(flowerFirstBot);
         if (SHOW_PRELOAD_AUTO) meepMeep.addEntity(preloadBot);
         if (SHOW_PARK_AUTO) meepMeep.addEntity(parkBot);
         if (SHOW_LEFT_PRELOAD_AUTO) meepMeep.addEntity(leftPreloadBot);

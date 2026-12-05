@@ -25,7 +25,7 @@ public class FlywheelSpinUp {
     /** Master switch (the per-motor setSpinUpMode must also be on). */
     public static boolean ENABLED = true;
     /** Spin-up starts when the wheel is more than this below target and nothing is being fed, tps. */
-    public static double ENTER_BELOW_TPS = 80.0;
+    public static double ENTER_BELOW_TPS = 30.0;
     /** ...and ends once the PREDICTED speed is within this of target, tps. */
     public static double EXIT_BELOW_TPS = 5.0;
     /** How far ahead the speed is predicted (velocity + acceleration * this): covers the reading's lag, SECONDS. */

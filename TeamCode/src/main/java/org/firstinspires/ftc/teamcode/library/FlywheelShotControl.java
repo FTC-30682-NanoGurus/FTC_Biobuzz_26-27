@@ -57,7 +57,7 @@ public class FlywheelShotControl {
     // ---- 2. predictive cutoff -------------------------------------------------------------------
     public static boolean LOAD_PREDICTIVE_CUTOFF = true;
     /** How far ahead to predict the wheel speed for the cutoff, SECONDS (raise if it still overshoots). */
-    public static double LOOKAHEAD_S = 0.4; //0.026 / 0.035
+    public static double LOOKAHEAD_S = 0.04; //0.026 / 0.035
     /** EMA weight for the acceleration estimate (0..1, higher = faster but noisier). */
     public static double ACCEL_ALPHA = 0.2;
 
