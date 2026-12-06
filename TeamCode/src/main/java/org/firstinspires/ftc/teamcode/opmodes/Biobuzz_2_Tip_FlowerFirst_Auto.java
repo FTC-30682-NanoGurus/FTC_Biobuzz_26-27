@@ -32,6 +32,8 @@ import java.util.Arrays;
 public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
     public static double WALL_SET_DWELL_S = 0.40;
     public static double WALL_COLLECT_LEAD_S = 0.6;
+    public static double FLOWER_TWO_APPROACH_IN = 10.0;
+    public static double SHOT_SETTLE_MAX_S = 0.3;
 
     @Override
     public void runOpMode() throws InterruptedException {
@@ -80,10 +82,10 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
         Vector2d gardenEnd = new Vector2d(63, -65);
 
         Pose2d leftShot = new Pose2d(-52, -14, Math.toRadians(0));
-        Pose2d leftShotBack = new Pose2d(-52, -14, Math.toRadians(1));
+        Pose2d leftShotBack = new Pose2d(-52, -14, Math.toRadians(0));
         Pose2d leftNear = new Pose2d(-59.5, -35.0, Math.toRadians(25.0));
-        Pose2d flowerOne = new Pose2d(-54.5, -24, Math.toRadians(180));
-        Pose2d flowerTwo = new Pose2d(24, -55, Math.toRadians(-90));
+        Pose2d flowerOne = new Pose2d(-56, -26.1, Math.toRadians(180)); //-59
+        Pose2d flowerTwo = new Pose2d(22, -53.5, Math.toRadians(-90)); //-54
         Pose2d parkPose = new Pose2d(-49.5, -58, Math.toRadians(90));
 
         HiveAutoKit kit = new HiveAutoKit(drive, intake2_0, null, telemetry, maxVel, maxAccel,
@@ -99,16 +101,16 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
                 new ParallelAction(intake2_0.deployFlowerRamp(),
                         drive.actionBuilder(beginPose)
                                 .setTangent(Math.toRadians(180))
-                                .splineTo(new Vector2d(36, -28), Math.toRadians(-140), maxVel, maxAccel)
-                                .splineTo(HiveAutoKit.flowerStaging(flowerTwo).position, Math.toRadians(-90), maxVel, maxAccel)
-                                .splineTo(flowerTwo.position, Math.toRadians(-90), maxVel, maxAccel)
+                                .splineToSplineHeading(new Pose2d(28, -40, Math.toRadians(-90)), Math.toRadians(-170), maxVel, maxAccel)
+                                .splineToConstantHeading(new Vector2d(flowerTwo.position.x, flowerTwo.position.y + FLOWER_TWO_APPROACH_IN), Math.toRadians(-90), maxVel, maxAccel)
+                                .splineToConstantHeading(flowerTwo.position, Math.toRadians(-90), maxVel, maxAccel)
                                 .build()),
-                intake2_0.collectFromFlower(BiobuzzRobotConstants.flowerCollectTime));
+                kit.collectFromFlowerPressed(BiobuzzRobotConstants.flowerCollectTime));
 
         Action flowerTwoToLeftNear = drive.actionBuilder(flowerTwo)
                 .setTangent(Math.toRadians(90))
                 .splineToConstantHeading(HiveAutoKit.flowerDepart(flowerTwo), Math.toRadians(90), maxVel, maxAccel)
-                .splineToSplineHeading(new Pose2d(10, -40, Math.toRadians(0)), Math.toRadians(180), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(10, -46, Math.toRadians(0)), Math.toRadians(180), maxVel, maxAccel)
                 .splineToSplineHeading(leftNear, Math.toRadians(165), maxVel, maxAccel)
                 .build();
 
@@ -119,14 +121,15 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
                                 .splineToSplineHeading(HiveAutoKit.flowerStaging(flowerOne), Math.toRadians(180), maxVel, maxAccel)
                                 .splineToConstantHeading(flowerOne.position, Math.toRadians(180), maxVel, maxAccel)
                                 .build()),
-                intake2_0.collectFromFlower(BiobuzzRobotConstants.flowerCollectTime));
+                kit.collectFromFlowerPressed(BiobuzzRobotConstants.flowerCollectTime));
 
         Action backToShoot = kit.departFlower(drive.actionBuilder(flowerOne), flowerOne)
-                .splineToSplineHeading(leftShotBack, Math.toRadians(150), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(leftShotBack.position.x + 1, leftShotBack.position.y - 3, leftShotBack.heading.toDouble()), Math.toRadians(120), maxVel, maxAccel)
+                .splineToConstantHeading(leftShotBack.position, Math.toRadians(120), maxVel, maxAccel)
                 .build();
 
         double F1_BLOCK_S = HiveAutoKit.motionTime(leftNearToFlowerOne) + HiveAutoKit.motionTime(backToShoot)
-                + BiobuzzRobotConstants.volleyS() + 0.3;
+                + SHOT_SETTLE_MAX_S + BiobuzzRobotConstants.volleyS() + 0.3;
 
         Action wallFromBackToNear = wallLeg(leftShotBack, -60, true, gardenEnd, leftNear, parkPose, maxVel, maxIntakeVel, maxAccel);
         Action wallFromBackToPark = wallLeg(leftShotBack, -60, false, gardenEnd, leftNear, parkPose, maxVel, maxIntakeVel, maxAccel);
@@ -166,8 +169,9 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
                         return kit.note("skipping flower one");
                     }
                     return new SequentialAction(
-                            kit.flowerLeg(leftNear, leftNearToFlowerOne, flowerOne, intake2_0.collectFromFlower(BiobuzzRobotConstants.flowerCollectTime)),
+                            kit.flowerLeg(leftNear, leftNearToFlowerOne, flowerOne, kit.collectFromFlowerPressed(BiobuzzRobotConstants.flowerCollectTime)),
                             kit.fromFlowerLeg(flowerOne, backToShoot, leftShotBack),
+                            drive.settleTo(leftShotBack, SHOT_SETTLE_MAX_S),
                             kit.transfer());
                 }),
                 HiveAutoKit.branch(() -> {

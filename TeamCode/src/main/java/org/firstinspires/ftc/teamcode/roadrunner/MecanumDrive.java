@@ -598,6 +598,55 @@ public final class MecanumDrive {
 
         }
     }
+    /** settleTo: done once the heading is within this of the target, DEGREES. */
+    public static double SETTLE_HEADING_TOL_DEG = 1.0;
+    /** settleTo: ... and the position within this, INCHES. */
+    public static double SETTLE_POSITION_TOL_IN = 1.0;
+
+    /**
+     * Holds {@code target} with the trajectory follower's own controller (same gains, feedforward)
+     * until the robot is within SETTLE_HEADING_TOL_DEG / SETTLE_POSITION_TOL_IN of it, or
+     * {@code maxS} seconds have passed, then stops the wheels. Put it after a trajectory that ends
+     * with a fast turn, so the robot is really aligned before it shoots (a trajectory ends on time,
+     * wherever the robot is).
+     */
+    public Action settleTo(Pose2d target, double maxS) {
+        return new Action() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private boolean started = false;
+
+            @Override
+            public boolean run(@NonNull TelemetryPacket p) {
+                if (!started) {
+                    started = true;
+                    timer.reset();
+                }
+                PoseVelocity2d robotVelRobot = updatePoseEstimate();
+                Pose2d error = target.minusExp(pose);
+                boolean aligned = Math.abs(Math.toDegrees(error.heading.toDouble())) <= SETTLE_HEADING_TOL_DEG
+                        && error.position.norm() <= SETTLE_POSITION_TOL_IN;
+                p.put("settle heading error (deg)", Math.toDegrees(error.heading.toDouble()));
+                if (aligned || timer.seconds() >= maxS) {
+                    setWheelPowers(0, 0, 0, 0);
+                    return false;
+                }
+                PoseVelocity2dDual<Time> command = new HolonomicController(
+                        PARAMS.axialGain, PARAMS.lateralGain, PARAMS.headingGain,
+                        PARAMS.axialVelGain, PARAMS.lateralVelGain, PARAMS.headingVelGain
+                ).compute(Pose2dDual.constant(target, 3), pose, robotVelRobot);
+                MecanumKinematics.WheelVelocities<Time> wheelVels = kinematics.inverse(command);
+                double voltage = voltageSensor.getVoltage();
+                MotorFeedforward feedforward = new MotorFeedforward(PARAMS.kS,
+                        PARAMS.kV / PARAMS.inPerTick, PARAMS.kA / PARAMS.inPerTick);
+                setWheelPowers(feedforward.compute(wheelVels.leftFront) / voltage,
+                        feedforward.compute(wheelVels.leftBack) / voltage,
+                        feedforward.compute(wheelVels.rightBack) / voltage,
+                        feedforward.compute(wheelVels.rightFront) / voltage);
+                return true;
+            }
+        };
+    }
+
     public final class FollowTrajectoryAction implements Action {
         public final TimeTrajectory timeTrajectory;
         private double beginTs = -1;

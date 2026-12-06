@@ -330,6 +330,7 @@ public class Intake2_0 {
      */
     public Action collectToGate(double time) {
         return new SequentialAction(
+                new InstantAction(this::endFlowerIntakeKeepRunning),
                 new InstantAction(this::startIntakeToGate),
                 new SleepAction(time),
                 new InstantAction(this::stopIntakeToGate)
@@ -380,6 +381,42 @@ public class Intake2_0 {
 
     public boolean isTransferJammed() {
         return transferJammed;
+    }
+
+    // ---- FLOWER intake: runs on past the FLOWER until the next shooting position ------------------
+    // (No intake jam guard here for now; the TRANSFER jam guard above still runs while intaking.)
+    /** A FLOWER intake is still running (collectFromFlower started it; endFlowerIntake ends it). */
+    private boolean flowerIntakeActive = false;
+
+    /** HiveAutoKit.leaveFlower: the robot is clear of the FLOWER. The ramp stays down while the intake runs. */
+    public void setRampClearOfFlower() {
+    }
+
+    /**
+     * The robot reached the next shooting position after a FLOWER: intake off and the ramp up.
+     * Does nothing if no FLOWER intake is running.
+     */
+    public void endFlowerIntake() {
+        if (!flowerIntakeActive) return;
+        stopIntakeToGate();
+        setFlowerRamp(BiobuzzRobotConstants.flowerRampStowedPos);
+        flowerIntakeActive = false;
+    }
+
+    /** A new (wall) intake takes over from a FLOWER intake: ramp up, the rollers carry on. */
+    private void endFlowerIntakeKeepRunning() {
+        if (!flowerIntakeActive) return;
+        setFlowerRamp(BiobuzzRobotConstants.flowerRampStowedPos);
+        flowerIntakeActive = false;
+    }
+
+    /** A FLOWER intake is still running in. */
+    public boolean isFlowerIntakeRunning() {
+        return flowerIntakeActive;
+    }
+
+    public Action endFlowerIntakeAction() {
+        return new InstantAction(this::endFlowerIntake);
     }
 
     /** True while the transfer is only carrying artifacts up to the closed gate (not feeding a shot). */
@@ -460,6 +497,7 @@ public class Intake2_0 {
             public boolean run(@NonNull TelemetryPacket p) {
                 boolean timedOut = stage > 0 && waitTimer.seconds() >= BiobuzzRobotConstants.shotReadyMaxWaitS;
                 if (stage == 0) {
+                    endFlowerIntake();
                     intakingToGate = false;
                     transferJammed = false;
                     jamGuard.reset();
@@ -544,18 +582,26 @@ public class Intake2_0 {
         );
     }
     /**
-     * Intake from a FLOWER: swing the ramp down to the intake position and run the rollers for
-     * {@code time} seconds, with the transfer at TRANSFER_INTAKE_POWER. The ramp is left DOWN - it would hit the FLOWER if it swung up here;
-     * HiveAutoKit.leaveFlower stows it once the robot has driven clear. With no ramp configured
-     * it is just collect(time).
+     * Intake from a FLOWER: swing the ramp down to the intake position and start the intake, then
+     * wait {@code time} seconds at the FLOWER. The intake and ramp are NOT stopped here: they run on
+     * until the next shooting position (startFlowerIntake).
      */
     public Action collectFromFlower(double time) {
         return new SequentialAction(
-                new InstantAction(() -> setFlowerRamp(BiobuzzRobotConstants.flowerRampIntakePos)),
-                new InstantAction(this::startIntakeToGate),
-                new SleepAction(time),
-                new InstantAction(this::stopIntakeToGate)
+                new InstantAction(this::startFlowerIntake),
+                new SleepAction(time)
         );
+    }
+
+    /**
+     * Ramp down, intake on (rollers + transfer at TRANSFER_INTAKE_POWER, transfer jam guard active),
+     * and both STAY that way after the collect time until the robot reaches the next shooting
+     * position (endFlowerIntake, from HiveAutoKit.leaveFlower / transfer / beginPark, feedPollen).
+     */
+    private void startFlowerIntake() {
+        setFlowerRamp(BiobuzzRobotConstants.flowerRampIntakePos);
+        startIntakeToGate();
+        flowerIntakeActive = true;
     }
     /**
      * Swings the flower ramp to its intake position and returns immediately, so it can be placed at
@@ -577,6 +623,7 @@ public class Intake2_0 {
      * load-boost flags and the flower ramp. Used when the park watchdog cuts an auto short.
      */
     public void stopAllFeeding() {
+        flowerIntakeActive = false;
         feedingPollen = false;
         intakingToGate = false;
         transferJammed = false;

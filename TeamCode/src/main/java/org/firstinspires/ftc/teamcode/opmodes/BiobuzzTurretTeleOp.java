@@ -24,6 +24,7 @@ import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.FlywheelVolleyAnalyzer;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.HiveAligner;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IndicatorLight;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IntakeCurrentLimiter;
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IntakeJamGuard;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.LaunchVelocityTable;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.MecaTank;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TransferJamGuard;
@@ -65,7 +66,9 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  *   LB (hold) precision                               Y field centric   X heading hold
  *   Dpad left ........... translation hold            Back / Options .. re-zero "forward"
  *   A ................... intake + transfer on/off     B (hold) ........ both reverse
- *                         (a transfer jam while intaking switches the transfer off: A, B or RT clears it)
+ *                         (a transfer jam while intaking switches the transfer off: A, B or RT clears it;
+ *                          an INTAKE jam of IntakeJamGuard.JAM_TIME_S switches the intake off and the
+ *                          indicator light on: A turns the intake back on, RT turns the light off)
  *                         (after the current limiter cut it: A turns it back on and re-checks)
  *   RB .................. flower ramp down/up (down also turns the intake on)
  *   Right trigger (hold)  SHOOT (wheel lock holds the spot while held; with AUTO_ALIGN_ENABLED the
@@ -97,13 +100,13 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- flywheel ----------------------------------------------------------------------------
     /** One dpad press, TICKS/SECOND. */
-    public static double VELOCITY_STEP = 25.0;
+    public static double VELOCITY_STEP = 10.0;
     /**
      * Flywheel velocity from LaunchVelocityTable by the distance from the shooter EXIT to the CELL
      * (Turret.exitDistanceIn), only changed while the gate is closed (one speed per volley). Dpad
      * trims on top. false = BiobuzzRobotConstants.pollenFixedShootingVel with dpad steps.
      */
-    public static boolean USE_VELOCITY_TABLE = false;
+    public static boolean USE_VELOCITY_TABLE = true;
     public static double TRIGGER_THRESHOLD = 0.5;
     /**
      * kP RECOVERY ANALYZER: while RT is held it records the wheel through the volley; on release it
@@ -175,6 +178,15 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     public static boolean TRANSFER_JAM_GUARD_ENABLED = true;
     /** A transfer jam also switches the intake off (A turns both back on). */
     public static boolean TRANSFER_JAM_STOPS_INTAKE = false;
+    /**
+     * INTAKE JAM GUARD: while the intake runs in on A (transfer at INTAKE speed - never while shooting,
+     * reversing or unjamming), a ROLLER current at or above IntakeJamGuard.JAM_CURRENT_AMPS for
+     * IntakeJamGuard.JAM_TIME_S (1 s) switches the intake (rollers + intake-speed transfer) off and
+     * turns the indicator light ON. A turns the intake back on; holding RT (shooting) turns the light
+     * off. Never touches the transfer while it feeds a shot. TeleOp only (the autos do not use it).
+     * Read live.
+     */
+    public static boolean INTAKE_JAM_GUARD_ENABLED = true;
 
     /** Flip each motor relative to BiobuzzRobotConstants, for this opmode only. Read at INIT. */
     public static boolean
@@ -193,6 +205,11 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- BEAM BREAK modes + indicator light (BiobuzzRobotConstants.beamBreak / indicatorLight) -----
     /**
+     * Master switch for the beam break: false = both modes below are off whatever they are set to,
+     * and the indicator light belongs to the INTAKE JAM GUARD (on after an intake jam, off on RT).
+     */
+    public static boolean BEAM_BREAK_ENABLED = false;
+    /**
      * TWO INDEPENDENT MODES for the IR break beam, each with its own switch (both read live):
      *
      * BEAM_BLOCKED_MODE - "the beam has been blocked too long = robot full".
@@ -203,7 +220,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      *   One cut per block: A / RB can turn the intake back on, and it is cut again only after the
      *   beam has cleared and then been blocked for BEAM_BLOCKED_SEC again.
      */
-    public static boolean BEAM_BLOCKED_MODE = true;
+    public static boolean BEAM_BLOCKED_MODE = false;
     public static double BEAM_BLOCKED_SEC = 1.0;
 
     /**
@@ -249,7 +266,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     /** Turret tracks our CELL. false = the turret motor just brakes at power 0, like BiobuzzShooterTeleOp. Read live. */
     public static boolean TURRET_TRACKING_ENABLED = false;
     /** Camera on: corrects the CELL positions and the robot pose. false = odometry + surveyed CELLS only. Read at INIT. */
-    public static boolean CAMERA_ENABLED = false;
+    public static boolean CAMERA_ENABLED = true;
     /** The gate waits for the turret to be ON TARGET (TurretConstants.AIM_READY_TOLERANCE_DEG). */
     public static boolean GATE_WAITS_FOR_TURRET = false;
 
@@ -274,7 +291,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- wheel lock / drive while aiming ---------------------------------------------------------
     /** While RT is held the robot holds the spot where RT was pressed against pushes. */
-    public static boolean WHEEL_LOCK_ENABLED = false;
+    public static boolean WHEEL_LOCK_ENABLED = true;
     public static double LOCK_KP = 6.5;
     public static double LOCK_MAX_IN_S = 30.0;
     public static double LOCK_DEADBAND_IN = 0.15;
@@ -313,6 +330,11 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private BeamPollenCounter beamCounter;
     private IntakeCurrentLimiter intakeLimiter;
     private TransferJamGuard jamGuard;
+    private IntakeJamGuard intakeJamGuard;
+    /** Intake switched off by the intake jam guard (until A / RB turns it back on). */
+    private boolean intakeJammed = false;
+    /** Indicator light on after an intake jam, until RT is held. */
+    private boolean jamLight = false;
     /** Transfer switched off by the jam guard (until A, B or RT). */
     private boolean transferJammed = false;
 
@@ -809,6 +831,10 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         if (!tracking) {
             turret.setManualPower(0.0);
             turret.update();
+            // HIVE distance (velocity table, telemetry) without any aiming: measured from where the
+            // shooter exit is with the turret facing forward, to our CELL on the robot's half.
+            if (ALIGN_GEOMETRY_FROM_TURRET) copyAlignGeometry();
+            hiveDistanceIn = aligner.distanceToHive(pose);
             aimNote = (trackingOffByDriver ? "tracking OFF (gamepad2 BACK)" : "tracking disabled")
                     + " - turret motor braked at power 0";
             return;
@@ -989,6 +1015,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         out.put("fw ready", pollen.readyToShoot() ? 1 : 0);
         out.put("fw metering paused", pollen.meterPaused ? 1 : 0);
         out.put("transfer power", transferPower);
+        if (!Double.isNaN(hiveDistanceIn)) out.put("hive distance in", hiveDistanceIn);
         out.put("loop ms", loopMs);
     }
 
@@ -1013,6 +1040,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 ? DcMotor.Direction.REVERSE : DcMotor.Direction.FORWARD);
         rollers.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         intakeLimiter = new IntakeCurrentLimiter(rollers);
+        intakeJamGuard = new IntakeJamGuard(rollers);
         try {
             transfer = hardwareMap.get(DcMotorEx.class, BiobuzzRobotConstants.transferRollers);
             transfer.setDirection(BiobuzzRobotConstants.transferReversed != REVERSE_TRANSFER
@@ -1069,7 +1097,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if (flowerRamp == null) telemetry.addLine("FLOWER RAMP MISSING: '" + BiobuzzRobotConstants.flowerRampLeft + "' / '" + BiobuzzRobotConstants.flowerRampRight + "'");
             telemetry.addData("Intake current limiter", INTAKE_CURRENT_LIMIT_ENABLED
                     ? String.format("ON (%.2f A)", IntakeCurrentLimiter.FULL_CURRENT_AMPS) : "off");
-            if (BEAM_COUNT_MODE || BEAM_BLOCKED_MODE) {
+            if (BEAM_BREAK_ENABLED && (BEAM_COUNT_MODE || BEAM_BLOCKED_MODE)) {
                 if (!beamCounter.beam.isConnected()) {
                     telemetry.addLine("BEAM BREAK MISSING: '" + BiobuzzRobotConstants.beamBreak + "' (Digital Device)");
                 } else {
@@ -1196,13 +1224,17 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if ((gamepad1.a && !prevA1) || (gamepad2.a && !prevA2)) {
                 intakeOn = !intakeOn;
                 transferJammed = false;
+                intakeJammed = false;
             }
             prevA1 = gamepad1.a;
             prevA2 = gamepad2.a;
             boolean reverseHeld = gamepad1.b || gamepad2.b;
             if ((gamepad1.right_bumper && !prevRB1) || (gamepad2.right_bumper && !prevRB2)) {
                 flowerRampDown = !flowerRampDown;
-                if (flowerRampDown) intakeOn = true;
+                if (flowerRampDown) {
+                    intakeOn = true;
+                    intakeJammed = false;
+                }
                 if (flowerRamp != null) flowerRamp.setPosition(flowerRampDown
                         ? BiobuzzRobotConstants.flowerRampIntakePos : BiobuzzRobotConstants.flowerRampStowedPos);
             }
@@ -1299,7 +1331,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             // a FULL count cuts the intake this same loop.
             if (gamepad2.x && !prevX2) beamCounter.reset();
             prevX2 = gamepad2.x;
-            boolean beamCountMode = BEAM_COUNT_MODE, beamBlockedMode = BEAM_BLOCKED_MODE;
+            boolean beamCountMode = BEAM_BREAK_ENABLED && BEAM_COUNT_MODE;
+            boolean beamBlockedMode = BEAM_BREAK_ENABLED && BEAM_BLOCKED_MODE;
             if (beamCountMode || beamBlockedMode) {
                 boolean countDown = (BEAM_COUNT_DOWN_WHILE_FEEDING && transferring)
                         || (BEAM_COUNT_DOWN_WHILE_REVERSING && (reverseHeld || ejecting));
@@ -1318,8 +1351,6 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                         }
                     }
                 }
-            } else {
-                beamCounter.off();
             }
 
             boolean unjamming = TRANSFER_REVERSE_ON_RELEASE && !shootHeld && pollen.closing();
@@ -1331,6 +1362,19 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if (jamGuard.update(TRANSFER_JAM_GUARD_ENABLED && intakeTransfer && !transferJammed && transfer != null)) {
                 transferJammed = true;
                 if (TRANSFER_JAM_STOPS_INTAKE) intakeOn = false;
+            }
+            // INTAKE JAM GUARD: rollers running in on A (intake-speed transfer); never while shooting.
+            if (intakeJamGuard.update(INTAKE_JAM_GUARD_ENABLED && intakeTransfer)) {
+                intakeOn = false;
+                intakeJammed = true;
+                jamLight = true;
+                intakeTransfer = false;
+            }
+            if (shootHeld || !INTAKE_JAM_GUARD_ENABLED) jamLight = false;
+            if (!INTAKE_JAM_GUARD_ENABLED) intakeJammed = false;
+            if (!(beamCountMode || beamBlockedMode)) {
+                beamCounter.lightState = jamLight ? "ON (intake jammed)" : "off";
+                beamCounter.setLight(jamLight ? LIGHT_HOLD_POS : LIGHT_OFF_POS);
             }
             double transferPower = transferring ? (meterPaused ? FlywheelShotControl.FEED_PAUSE_POWER
                     : BiobuzzRobotConstants.TRANSFER_FEED_POWER)
@@ -1401,10 +1445,18 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                                 : reverseHeld ? "REVERSE (B held)"
                                 : ejecting ? String.format("EJECTING extra pollen (%.1f / %.1f s)", ejectTimer.seconds(), FULL_EJECT_S)
                                 : intakeOn ? "IN (A toggle)"
+                                : intakeJammed ? "OFF - JAMMED (intake jam guard), A turns it back on"
                                 : BEAM_BLOCKED_MODE && beamCounter.blocked ? "OFF - FULL (beam blocked), A turns it back on"
                                 : BEAM_COUNT_MODE && BEAM_FULL_STOPS_INTAKE && beamCounter.full() ? "OFF - FULL (beam count), A turns it back on"
                                 : INTAKE_CURRENT_LIMIT_ENABLED && intakeLimiter.isFull() ? "OFF - FULL (current limiter), A re-checks" : "off");
                 telemetry.addData("Intake current", INTAKE_CURRENT_LIMIT_ENABLED ? intakeLimiter.status() : "limiter off");
+                telemetry.addData("Intake jam", !INTAKE_JAM_GUARD_ENABLED ? "guard off"
+                        : intakeJammed ? String.format("JAMMED - intake OFF (tripped at %.2f A, limit %.2f A for %.1f s) - A turns it on",
+                        intakeJamGuard.getTripAmps(), IntakeJamGuard.JAM_CURRENT_AMPS, IntakeJamGuard.JAM_TIME_S)
+                        : Double.isNaN(intakeJamGuard.getAmps()) ? String.format("-- A (limit %.2f A for %.1f s)", IntakeJamGuard.JAM_CURRENT_AMPS, IntakeJamGuard.JAM_TIME_S)
+                        : String.format("%.2f A (limit %.2f A for %.1f s, over for %.2f s)", intakeJamGuard.getAmps(),
+                        IntakeJamGuard.JAM_CURRENT_AMPS, IntakeJamGuard.JAM_TIME_S, intakeJamGuard.getAboveS()));
+                telemetry.addData("Indicator light", jamLight ? "ON - intake jammed (RT turns it off)" : beamCounter.lightState);
                 telemetry.addData("Transfer current", !TRANSFER_JAM_GUARD_ENABLED ? "jam guard off"
                         : transferJammed ? String.format("JAMMED - transfer OFF (tripped at %.2f A, limit %.2f A) - A / B / RT clears",
                         jamGuard.getTripAmps(), TransferJamGuard.JAM_CURRENT_AMPS)
@@ -1418,7 +1470,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                         : reverseHeld ? "REVERSE (B held)"
                         : intakeOn && transferJammed ? "OFF - JAMMED (A / B / RT clears)"
                         : intakeOn ? "with intake" : "off"));
-                if (BEAM_COUNT_MODE || BEAM_BLOCKED_MODE) beamCounter.telemetry(worstLoopMs, BEAM_COUNT_MODE, BEAM_BLOCKED_MODE);
+                if (beamCountMode || beamBlockedMode) beamCounter.telemetry(worstLoopMs, beamCountMode, beamBlockedMode);
                 if (POLLEN_COUNTER_ENABLED) {
                     telemetry.addData("POLLEN count", counter.sensor == null ? "SENSOR MISSING - " + counter.fault
                             : String.format("%d / %d%s", counter.count, POLLEN_FULL_COUNT, counter.count >= POLLEN_FULL_COUNT ? "  FULL" : ""));

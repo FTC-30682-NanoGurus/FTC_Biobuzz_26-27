@@ -23,7 +23,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 @Config
 public class TransferJamGuard {
     /** Current that means "transfer jammed", AMPS. PLACEHOLDER - tune on the robot. */
-    public static double JAM_CURRENT_AMPS = 4.0;
+    public static double JAM_CURRENT_AMPS = 2.5;
     /** Ignore the start-up inrush for this long after the transfer starts at intake speed, MILLISECONDS. */
     public static double INRUSH_IGNORE_MS = 250.0;
     /** The current must stay over the threshold this long (a pollen squeezing past is shorter), MILLISECONDS. */

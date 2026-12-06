@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 750,
+        pollenFixedShootingVel = 770,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -84,16 +84,17 @@ public class BiobuzzRobotConstants {
         flowerRampRight = "flowerRampRight";
     public static double
         flowerRampStowedPos = 1.0, //0.62
-        flowerRampIntakePos = 0.70,
+        flowerRampIntakePos = 0.655,
         flowerRampRightStowedPos = 1.0 - 1.0,
-        flowerRampRightIntakePos = 1.0 - 0.70;
+        flowerRampRightIntakePos = 1.0 - 0.655;
+
     /**
      * Every FLOWER intake in the autos ends with a straight forward drive of this many INCHES, at the
      * intake heading, onto the FLOWER intake pose (HiveAutoKit.approachFlower / flowerRoute), so the
      * lowered ramp always meets the FLOWER head-on. The ramp is already lowered before this straight
      * starts. Set it longer than the lowered ramp reaches past where it first touches the FLOWER.
      */
-    public static double flowerApproachIn = 8.0;
+    public static double flowerApproachIn = 15;
     /**
      * After a FLOWER intake the ramp stays down until the robot has moved this many INCHES from the
      * FLOWER intake pose, so it never swings up into the FLOWER (HiveAutoKit.leaveFlower). Keep it
@@ -187,7 +188,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000501, //0.000520
+        pollenKF = 0.000508, //0.000520
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065
@@ -244,14 +245,14 @@ public class BiobuzzRobotConstants {
     public static double flowerCollectTime = 2.5;
 
     /** Before the PRELOAD shot only, wait at most this long for the pollen flywheel to reach speed, SECONDS. */
-    public static double preloadSpinUpMaxS = 4;
+    public static double preloadSpinUpMaxS = 6;
 
     /**
      * Every auto volley (Intake2_0.feedPollen) waits, as BiobuzzTurretTeleOp does, for the wheel to be
      * READY (FlywheelShotControl strict band) before opening the gate and again before feeding - but
      * never longer than this in total, SECONDS, so a slow wheel cannot stall an auto.
      */
-    public static double shotReadyMaxWaitS = 0.5;
+    public static double shotReadyMaxWaitS = 0.3;
 
     /**
      * Gate swing timing for the autos (BiobuzzPollenTeleOp uses the same numbers): the servo has no

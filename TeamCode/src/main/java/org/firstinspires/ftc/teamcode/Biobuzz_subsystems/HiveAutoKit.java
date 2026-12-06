@@ -317,6 +317,7 @@ public class HiveAutoKit {
     public Action beginPark() {
         return instant(() -> {
             parking = true;
+            if (intake != null) intake.endFlowerIntake();
             stowRamp();
             log("parking");
         });
@@ -324,7 +325,10 @@ public class HiveAutoKit {
 
     /** Also stows the FLOWER ramp, in case a leg back from a FLOWER was cut short. */
     public Action transfer() {
-        return new SequentialAction(instant(this::stowRamp),
+        return new SequentialAction(instant(() -> {
+                    intake.endFlowerIntake();
+                    stowRamp();
+                }),
                 intake.feedPollen(BiobuzzRobotConstants.cycleShootingTime));
     }
 
@@ -341,10 +345,51 @@ public class HiveAutoKit {
     }
 
     /**
-     * Runs {@code leg} away from a FLOWER with the ramp still down, and stows the ramp once the robot
-     * is {@link BiobuzzRobotConstants#flowerRampClearIn} from where the leg started (or when the leg
-     * ends, if sooner), so it never swings up into the FLOWER. Pair it with a leg that backs
-     * straight out first ({@link #departFlower}, {@link #routeFromFlower}).
+     * FLOWER press: while collecting, the drive pushes the robot gently FORWARD (into the FLOWER) at
+     * this fraction of the drive's static-friction voltage (MecanumDrive.PARAMS.kS), voltage
+     * compensated. Below 1 the push is weaker than the force needed to start the robot moving, so it
+     * cannot drive the robot, drift it, or shove the FLOWER - it only resists the rebound after the
+     * descorer hits the FLOWER, keeping it seated. Raise toward 1 if the robot still bounces back;
+     * lower it if the robot creeps. 0 = off. A few tenths of an amp per motor.
+     */
+    public static double FLOWER_PRESS_KS_FRACTION = 0.85;
+
+    /** Gentle forward press for {@code seconds} (see FLOWER_PRESS_KS_FRACTION), then the wheels stop. */
+    public Action pressIntoFlower(double seconds) {
+        return new Action() {
+            private final ElapsedTime timer = new ElapsedTime();
+            private boolean started = false;
+
+            @Override
+            public boolean run(@NonNull TelemetryPacket p) {
+                if (!started) {
+                    started = true;
+                    timer.reset();
+                }
+                if (timer.seconds() >= seconds || FLOWER_PRESS_KS_FRACTION <= 0) {
+                    drive.setDrivePowers(new PoseVelocity2d(new Vector2d(0, 0), 0));
+                    return false;
+                }
+                double volts = Math.max(9.0, drive.voltageSensor.getVoltage());
+                double power = Math.min(0.15, FLOWER_PRESS_KS_FRACTION * MecanumDrive.PARAMS.kS / volts);
+                drive.setDrivePowers(new PoseVelocity2d(new Vector2d(power, 0), 0));
+                return true;
+            }
+        };
+    }
+
+    /** Intake2_0.collectFromFlower with the gentle forward press for the collect time. */
+    public Action collectFromFlowerPressed(double seconds) {
+        return new ParallelAction(intake.collectFromFlower(seconds), pressIntoFlower(seconds));
+    }
+
+    /**
+     * Runs {@code leg} away from a FLOWER with the ramp still down and the FLOWER intake still running
+     * (Intake2_0.collectFromFlower leaves both on). When the leg ends - the next shooting position -
+     * the intake stops and the ramp goes up (Intake2_0.endFlowerIntake). With no FLOWER intake
+     * running, the ramp goes up once the robot is {@link BiobuzzRobotConstants#flowerRampClearIn}
+     * from where the leg started, so it never swings up into the FLOWER. Pair it with a leg that backs straight out first
+     * ({@link #departFlower}, {@link #routeFromFlower}).
      */
     public Action leaveFlower(Action leg) {
         return new Action() {
@@ -355,10 +400,15 @@ public class HiveAutoKit {
             public boolean run(@NonNull TelemetryPacket p) {
                 if (start == null) start = drive.pose.position;
                 boolean running = leg.run(p);
-                if (!stowed && (!running || dist(drive.pose.position, start)
-                        >= BiobuzzRobotConstants.flowerRampClearIn - RAMP_CLEAR_TOLERANCE_IN)) {
-                    stowRamp();
+                if (!stowed && dist(drive.pose.position, start)
+                        >= BiobuzzRobotConstants.flowerRampClearIn - RAMP_CLEAR_TOLERANCE_IN) {
+                    if (intake != null) intake.setRampClearOfFlower();
+                    if (intake == null || !intake.isFlowerIntakeRunning()) stowRamp();
                     stowed = true;
+                }
+                if (!running) {
+                    if (intake != null) intake.endFlowerIntake();
+                    stowRamp();
                 }
                 return running;
             }

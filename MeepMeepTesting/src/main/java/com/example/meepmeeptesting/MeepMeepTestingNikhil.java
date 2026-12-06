@@ -33,7 +33,7 @@ import javax.imageio.ImageIO;
 public class MeepMeepTestingNikhil {
     // Head-on FLOWER approach, as in the autos: BiobuzzRobotConstants.flowerApproachIn and
     // HiveAutoKit.flowerStaging / approachFlower. Keep in sync with those.
-    static final double FLOWER_APPROACH_IN = 8.0;
+    static final double FLOWER_APPROACH_IN = 15.0;
     // BiobuzzRobotConstants.cycleShootingTime: every volley (4 pollen) in every auto.
     static final double CYCLE_SHOOTING_TIME = 1.0;
     // BiobuzzRobotConstants.flowerCollectTime: every collectFromFlower in every BIOBUZZ auto.
@@ -1000,22 +1000,23 @@ public class MeepMeepTestingNikhil {
         VelConstraint ffGardenVel = new MinVelConstraint(Arrays.asList(
                 (VelConstraint) (robotPose, _path, _disp) -> robotPose.position.x.value() > 50.0 && robotPose.position.y.value() < -48 ? 8 : 60, maxVel));
         Pose2d ffLeftNear = new Pose2d(-59.5, -35.0, Math.toRadians(25.0));
-        Pose2d ffLeftShot = new Pose2d(-52, -14, Math.toRadians(1));
-        Pose2d ffFlowerOne = new Pose2d(-54.5, -24, Math.toRadians(180));
-        Pose2d ffFlowerTwo = new Pose2d(24, -55, Math.toRadians(-90));
+        Pose2d ffLeftShot = new Pose2d(-52, -14, Math.toRadians(0));
+        Pose2d ffFlowerOne = new Pose2d(-56, -26.1, Math.toRadians(180));
+        Pose2d ffFlowerTwo = new Pose2d(22, -52, Math.toRadians(-90));
+        double ffFlowerTwoApproachIn = 10.0;   // Biobuzz_2_Tip_FlowerFirst_Auto.FLOWER_TWO_APPROACH_IN
         Pose2d ffPark = new Pose2d(-49.5, -58, Math.toRadians(90));
         Vector2d ffGardenEnd = new Vector2d(63, -65);
         double ffWallDwell = 0.40;   // WALL_SET_DWELL_S
         TrajectoryActionBuilder flowerFirst = flowerFirstBot.getDrive().actionBuilder(new Pose2d(61, -14, Math.toRadians(180)))
                     .waitSeconds(PRELOAD_SPINUP_S + VOLLEY_S)   // preload: up to 4 s spin-up, then the volley
                     .setTangent(Math.toRadians(180))            // forward arc, heading follows the path
-                .splineTo(new Vector2d(36, -28), Math.toRadians(-140), maxVel, maxAccel)
-                .splineTo(flowerStaging(ffFlowerTwo).position, Math.toRadians(-90), maxVel, maxAccel)
-                .splineTo(ffFlowerTwo.position, Math.toRadians(-90), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(28, -40, Math.toRadians(-90)), Math.toRadians(-170), maxVel, maxAccel)
+                .splineToConstantHeading(new Vector2d(ffFlowerTwo.position.x, ffFlowerTwo.position.y + ffFlowerTwoApproachIn), Math.toRadians(-90), maxVel, maxAccel)
+                .splineToConstantHeading(ffFlowerTwo.position, Math.toRadians(-90), maxVel, maxAccel)
                     .waitSeconds(FLOWER_COLLECT_TIME)   // bottom FLOWER
                     .setTangent(Math.toRadians(90))
                 .splineToConstantHeading(new Vector2d(ffFlowerTwo.position.x, ffFlowerTwo.position.y + FLOWER_RAMP_CLEAR_IN), Math.toRadians(90), maxVel, maxAccel)
-                .splineToSplineHeading(new Pose2d(10, -40, Math.toRadians(0)), Math.toRadians(180), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(10, -46, Math.toRadians(0)), Math.toRadians(180), maxVel, maxAccel)
                 .splineToSplineHeading(ffLeftNear, Math.toRadians(165), maxVel, maxAccel)
                     .waitSeconds(VOLLEY_S)   // bottom FLOWER volley at leftNear
                     .setTangent(Math.toRadians(20))
@@ -1023,7 +1024,8 @@ public class MeepMeepTestingNikhil {
                 .splineToConstantHeading(ffFlowerOne.position, Math.toRadians(180), maxVel, maxAccel)
                     .waitSeconds(FLOWER_COLLECT_TIME);
         flowerFirst = departFlower(flowerFirst, ffFlowerOne, maxVel, maxAccel)
-                .splineToSplineHeading(ffLeftShot, Math.toRadians(150), maxVel, maxAccel)
+                .splineToSplineHeading(new Pose2d(ffLeftShot.position.x + 1, ffLeftShot.position.y - 3, ffLeftShot.heading.toDouble()), Math.toRadians(120), maxVel, maxAccel)
+                .splineToConstantHeading(ffLeftShot.position, Math.toRadians(120), maxVel, maxAccel)
                     .waitSeconds(VOLLEY_S);   // FLOWER 1 volley at (-52,-14)
         if (FLOWER_FIRST_WALL_SET == 0) {
             flowerFirst = flowerFirst.setTangent(Math.toRadians(-90))   // parkFromShot
