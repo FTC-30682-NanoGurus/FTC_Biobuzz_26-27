@@ -3,6 +3,7 @@ package org.firstinspires.ftc.teamcode.opmodes;
 import com.acmerobotics.dashboard.config.Config;
 import com.acmerobotics.roadrunner.AccelConstraint;
 import com.acmerobotics.roadrunner.Action;
+import com.acmerobotics.roadrunner.InstantAction;
 import com.acmerobotics.roadrunner.Arclength;
 import com.acmerobotics.roadrunner.MecanumKinematics;
 import com.acmerobotics.roadrunner.MinMax;
@@ -34,6 +35,9 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
     public static double WALL_COLLECT_LEAD_S = 0.6;
     public static double FLOWER_TWO_APPROACH_IN = 10.0;
     public static double SHOT_SETTLE_MAX_S = 0.3;
+    public static double preLoadVel = 770;
+    public static double leftNearVel = 750;
+    public static double leftShotBackVel = 735;
 
     @Override
     public void runOpMode() throws InterruptedException {
@@ -82,10 +86,10 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
         Vector2d gardenEnd = new Vector2d(63, -65);
 
         Pose2d leftShot = new Pose2d(-52, -14, Math.toRadians(0));
-        Pose2d leftShotBack = new Pose2d(-52, -14, Math.toRadians(0));
-        Pose2d leftNear = new Pose2d(-59.5, -35.0, Math.toRadians(25.0));
-        Pose2d flowerOne = new Pose2d(-56, -26.1, Math.toRadians(180)); //-59
-        Pose2d flowerTwo = new Pose2d(22, -53.5, Math.toRadians(-90)); //-54
+        Pose2d leftShotBack = new Pose2d(-60, -14, Math.toRadians(0)); //-52
+        Pose2d leftNear = new Pose2d(-58.5, -35.0, Math.toRadians(25.0));
+        Pose2d flowerOne = new Pose2d(-57, -26.1, Math.toRadians(180)); //-59
+        Pose2d flowerTwo = new Pose2d(22, -60, Math.toRadians(-90)); //-54
         Pose2d parkPose = new Pose2d(-49.5, -58, Math.toRadians(90));
 
         HiveAutoKit kit = new HiveAutoKit(drive, intake2_0, null, telemetry, maxVel, maxAccel,
@@ -160,6 +164,7 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
 
         Action main = new SequentialAction(
                 kit.preloadShot(),
+                shotVel(() -> leftNearVel),
                 startToFlowerTwo,
                 kit.fromFlowerLeg(flowerTwo, flowerTwoToLeftNear, leftNear),
                 kit.transfer(),
@@ -169,6 +174,7 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
                         return kit.note("skipping flower one");
                     }
                     return new SequentialAction(
+                            shotVel(() -> leftShotBackVel),
                             kit.flowerLeg(leftNear, leftNearToFlowerOne, flowerOne, kit.collectFromFlowerPressed(BiobuzzRobotConstants.flowerCollectTime)),
                             kit.fromFlowerLeg(flowerOne, backToShoot, leftShotBack),
                             drive.settleTo(leftShotBack, SHOT_SETTLE_MAX_S),
@@ -180,6 +186,7 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
                     if (kit.fits(fromBack ? WALL_SHOOT_FROM_BACK_S : WALL_SHOOT_FROM_NEAR_S, leftNear)) {
                         kit.log("wall set - intake and shoot at leftNear");
                         return new SequentialAction(
+                                shotVel(() -> leftNearVel),
                                 kit.withWallCollect(fromBack ? wallFromBackToNear : wallFromNearToNear, rollers),
                                 kit.transfer(),
                                 park);
@@ -205,7 +212,6 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
         kit.checkPrebuilt("parkFromNear", parkFromNear);
         kit.checkPrebuilt("parkFromShot", parkFromShot);
 
-        double pollenShootingVel = BiobuzzRobotConstants.pollenFixedShootingVel;
         double nectarShootingVel = BiobuzzRobotConstants.nectarFixedShootingVel;
         while (!isStarted() && !isStopRequested()) {
             AllianceSelector.poll(gamepad1, gamepad2);
@@ -221,11 +227,15 @@ public class Biobuzz_2_Tip_FlowerFirst_Auto extends NGAutoOpMode {
                 new ParallelAction(
                         bulkRead.update(),
                         intake2_0.updateFlywheelPID(),
-                        intake2_0.runShooter(pollenShootingVel, nectarShootingVel, 30),
+                        intake2_0.runShooter(preLoadVel, nectarShootingVel, 30),
                         kit.guardPark(main)
                 )
         );
         PoseStorage.storeAutoEndPose(AllianceSelector.red(), drive.pose);
+    }
+
+    private Action shotVel(java.util.function.DoubleSupplier vel) {
+        return new InstantAction(() -> intake2_0.runFlywheels(vel.getAsDouble()));
     }
 
     private boolean atShot(Pose2d shot, Pose2d near) {

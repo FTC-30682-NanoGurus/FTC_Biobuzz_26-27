@@ -140,6 +140,17 @@ public class HiveAligner {
 
     // ---- target choice ---------------------------------------------------------------------
     public static boolean AUTO_RETARGET_ON_TIP = true;
+    /** distanceToCellInLine: the other CELL must be this much closer to the shot line before it switches, DEGREES. */
+    public static double LINE_PICK_HYST_DEG = 3.0;
+    /**
+     * HIVE distance (distanceToHive / distanceToCellInLine - the velocity tables) from the ODOMETRY
+     * pose to the CELL's SURVEYED position (TurretConstants, plus the AIM_OFFSET_* trims), once the
+     * pose is in field coordinates. The CELLS never move across the field (a tip only changes their
+     * height), so this is steady whether or not the camera sees the tags; the camera still corrects
+     * the robot pose (RELOCALIZE_ENABLED), which is how it keeps the distance right. false = to the
+     * camera-tracked CELL estimate, which a partial / off-centre view of the tags can drag far away.
+     */
+    public static boolean DISTANCE_FROM_SURVEYED = true;
 
     // ---- vision and estimate (as BiobuzzHiveAutoAlignTest) ------------------------------------
     public static double TAG_SIZE_IN = 3.25;
@@ -213,6 +224,8 @@ public class HiveAligner {
     }
 
     private final MecaTank mecaTank;
+    /** The CELL distanceToCellInLine is measuring to. */
+    private Cell lineCell = null;
     private boolean red;
     private Cell[] cells;
     private double allianceWallSign;
@@ -575,6 +588,15 @@ public class HiveAligner {
             turretAimY += ddy;
         }
         return new double[]{turretAimX, turretAimY};
+    }
+
+    /**
+     * The point the HIVE distance is measured to for the turret's CELL, {x, y} INCHES (surveyed with
+     * DISTANCE_FROM_SURVEYED, else the camera estimate), or null before turretAimPoint picked one.
+     */
+    public double[] turretDistancePoint() {
+        if (turretCell == null || !distKnown(turretCell)) return null;
+        return new double[]{distX(turretCell), distY(turretCell)};
     }
 
     /** Label of the CELL the turret is on, or null. */
@@ -1024,7 +1046,65 @@ public class HiveAligner {
         double h = pose.heading.toDouble(), lx = launcherOffsetX(l), ly = LAUNCHER_OFFSET_Y_IN;
         double exitX = pose.position.x + Math.cos(h) * lx - Math.sin(h) * ly;
         double exitY = pose.position.y + Math.sin(h) * lx + Math.cos(h) * ly;
-        return Math.hypot(c.ex - exitX, c.ey - exitY);
+        return Math.hypot(distX(c) - exitX, distY(c) - exitY);
+    }
+
+    /**
+     * For a shooter that is NOT being aimed (no auto-align, no turret tracking): the CELL the shot
+     * line currently points at is the one being shot, so measure to it instead of to the CELL on
+     * the robot's half. Picks, of our CELLS with an estimate, the one with the smallest angle between
+     * the shot line (robot heading + LAUNCHER_YAW_DEG, from the POLLEN exit) and the bearing to it;
+     * switches only when the other one is better by LINE_PICK_HYST_DEG, so it cannot flicker when the
+     * robot points between them. Returns the distance from the exit, INCHES, or NaN if no CELL is known.
+     */
+    public double distanceToCellInLine(Pose2d pose) {
+        double h = pose.heading.toDouble(), lx = launcherOffsetX(Launcher.POLLEN), ly = LAUNCHER_OFFSET_Y_IN;
+        double exitX = pose.position.x + Math.cos(h) * lx - Math.sin(h) * ly;
+        double exitY = pose.position.y + Math.sin(h) * lx + Math.cos(h) * ly;
+        double shot = h + Math.toRadians(LAUNCHER_YAW_DEG);
+        Cell best = null;
+        double bestErr = Double.MAX_VALUE, currentErr = Double.MAX_VALUE;
+        for (Cell c : cells) {
+            if (!distKnown(c)) continue;
+            double err = Math.abs(wrap(Math.atan2(distY(c) - exitY, distX(c) - exitX) - shot));
+            if (err < bestErr) {
+                bestErr = err;
+                best = c;
+            }
+            if (c == lineCell) currentErr = err;
+        }
+        if (best == null) {
+            lineCell = null;
+            return Double.NaN;
+        }
+        if (lineCell == null || !distKnown(lineCell)
+                || (best != lineCell && bestErr < currentErr - Math.toRadians(LINE_PICK_HYST_DEG))) {
+            lineCell = best;
+        }
+        return Math.hypot(distX(lineCell) - exitX, distY(lineCell) - exitY);
+    }
+
+    /** Distances use the surveyed CELL position (DISTANCE_FROM_SURVEYED with a field pose). */
+    private boolean distanceFromSurvey() {
+        return DISTANCE_FROM_SURVEYED && fieldReferenced;
+    }
+
+    /** Where a distance is measured to for CELL c: surveyed (+ aim trims) or the camera estimate. */
+    private double distX(Cell c) {
+        return distanceFromSurvey() ? c.surveyX + c.sideSign * AIM_OFFSET_OUTWARD_IN : c.ex;
+    }
+
+    private double distY(Cell c) {
+        return distanceFromSurvey() ? c.surveyY + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN : c.ey;
+    }
+
+    private boolean distKnown(Cell c) {
+        return distanceFromSurvey() || c.hasEstimate;
+    }
+
+    /** Label of the CELL {@link #distanceToCellInLine} last measured to, or null. */
+    public String lineCellLabel() {
+        return lineCell == null ? null : lineCell.label;
     }
 
     /** Label of the CELL {@link #distanceToHive} measures to, or null. */

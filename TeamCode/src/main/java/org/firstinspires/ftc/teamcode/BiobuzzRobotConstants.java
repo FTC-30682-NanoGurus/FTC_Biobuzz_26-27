@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 770,
+        pollenFixedShootingVel = 750,
             nectarFixedShootingVel = 1850;
 
     /**
@@ -83,10 +83,10 @@ public class BiobuzzRobotConstants {
         flowerRampLeft = "flowerRampLeft",
         flowerRampRight = "flowerRampRight";
     public static double
-        flowerRampStowedPos = 1.0, //0.62
-        flowerRampIntakePos = 0.655,
-        flowerRampRightStowedPos = 1.0 - 1.0,
-        flowerRampRightIntakePos = 1.0 - 0.655;
+        flowerRampStowedPos = 0.95, //0.62
+        flowerRampIntakePos = 0.56,
+        flowerRampRightStowedPos = 1.0 - 0.95,
+        flowerRampRightIntakePos = 1.0 - 0.56;
 
     /**
      * Every FLOWER intake in the autos ends with a straight forward drive of this many INCHES, at the
@@ -245,7 +245,7 @@ public class BiobuzzRobotConstants {
     public static double flowerCollectTime = 2.5;
 
     /** Before the PRELOAD shot only, wait at most this long for the pollen flywheel to reach speed, SECONDS. */
-    public static double preloadSpinUpMaxS = 6;
+    public static double preloadSpinUpMaxS = 7;
 
     /**
      * Every auto volley (Intake2_0.feedPollen) waits, as BiobuzzTurretTeleOp does, for the wheel to be

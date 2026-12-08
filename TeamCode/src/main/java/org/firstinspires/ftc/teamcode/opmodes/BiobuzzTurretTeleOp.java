@@ -106,7 +106,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * (Turret.exitDistanceIn), only changed while the gate is closed (one speed per volley). Dpad
      * trims on top. false = BiobuzzRobotConstants.pollenFixedShootingVel with dpad steps.
      */
-    public static boolean USE_VELOCITY_TABLE = true;
+    public static boolean USE_VELOCITY_TABLE = false;
     public static double TRIGGER_THRESHOLD = 0.5;
     /**
      * kP RECOVERY ANALYZER: while RT is held it records the wheel through the volley; on release it
@@ -288,6 +288,14 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * false = use HiveAligner's own LAUNCHER_* values as set on the dashboard.
      */
     public static boolean ALIGN_GEOMETRY_FROM_TURRET = true;
+    /**
+     * With no aiming (auto-align off, turret tracking off) the HIVE distance - and so the velocity
+     * table - is measured to the CELL the shooter is POINTED at (turret forward), so after a tip the
+     * driver just points at the newly-up CELL. false = to our CELL on the robot's half of the field
+     * (x < 0 / x > 0), which is wrong close to the HIVE: the robot can face the right CELL from left
+     * of centre. With auto-align or tracking on, the aimed CELL is always used. Read live.
+     */
+    public static boolean DISTANCE_TO_POINTED_CELL = true;
 
     // ---- wheel lock / drive while aiming ---------------------------------------------------------
     /** While RT is held the robot holds the spot where RT was pressed against pushes. */
@@ -350,6 +358,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private boolean alignActive = false;
     /** This loop's turret aim: unclamped wanted angle (NaN = no target) and the chassis excess. */
     private double aimWantDeg = Double.NaN, aimExcessDeg = 0.0, hiveDistanceIn = Double.NaN;
+    /** Which CELL hiveDistanceIn is measured to (telemetry). */
+    private String distanceCell = null;
     private String aimNote = "";
 
     private boolean shotHoldActive = false;
@@ -818,11 +828,13 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         aimWantDeg = Double.NaN;
         aimExcessDeg = 0.0;
         hiveDistanceIn = Double.NaN;
+        distanceCell = null;
         if (AUTO_ALIGN_ENABLED) {
             turret.setTarget(0.0, 0.0);
             turret.update();
             if (ALIGN_GEOMETRY_FROM_TURRET) copyAlignGeometry();
             hiveDistanceIn = aligner.distanceToHive(pose);
+            distanceCell = aligner.distanceCellLabel(pose);
             aimNote = trackingOffByDriver ? "AUTO-ALIGN OFF (gamepad2 BACK) - turret forward, RT shoots straight"
                     : "AUTO-ALIGN - turret held forward, RT turns the chassis onto the CELL"
                     + (turret.onTarget() ? "" : " (turret centring)");
@@ -832,9 +844,16 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             turret.setManualPower(0.0);
             turret.update();
             // HIVE distance (velocity table, telemetry) without any aiming: measured from where the
-            // shooter exit is with the turret facing forward, to our CELL on the robot's half.
+            // shooter exit is with the turret facing forward, to the CELL it points at
+            // (DISTANCE_TO_POINTED_CELL) or to our CELL on the robot's half.
             if (ALIGN_GEOMETRY_FROM_TURRET) copyAlignGeometry();
-            hiveDistanceIn = aligner.distanceToHive(pose);
+            if (DISTANCE_TO_POINTED_CELL) {
+                hiveDistanceIn = aligner.distanceToCellInLine(pose);
+                distanceCell = aligner.lineCellLabel();
+            } else {
+                hiveDistanceIn = aligner.distanceToHive(pose);
+                distanceCell = aligner.distanceCellLabel(pose);
+            }
             aimNote = (trackingOffByDriver ? "tracking OFF (gamepad2 BACK)" : "tracking disabled")
                     + " - turret motor braked at power 0";
             return;
@@ -860,7 +879,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         turret.update();
         aimWantDeg = want;
         aimExcessDeg = Turret.chassisExcessDeg(want);
-        hiveDistanceIn = Turret.exitDistanceIn(pose, aim[0], aim[1]);
+        double[] dp = aligner.turretDistancePoint();
+        hiveDistanceIn = dp == null ? Turret.exitDistanceIn(pose, aim[0], aim[1]) : Turret.exitDistanceIn(pose, dp[0], dp[1]);
+        distanceCell = aligner.turretCellLabel();
         aimNote = String.format("%s  want %.1f deg%s", aligner.turretCellLabel(), want,
                 turret.wasLastCommandClamped() ? (shooting ? "  OUT OF TRAVEL - chassis turning" : "  OUT OF TRAVEL (RT turns the chassis)")
                         : turret.onTarget() ? "  ON TARGET" : "  aiming");
@@ -1417,7 +1438,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 telemetry.addData("Aim", aimNote);
                 turret.telemetry();
                 telemetry.addData("HIVE distance (exit)", Double.isNaN(hiveDistanceIn) ? "unknown"
-                        : String.format("%.1f in (%.2f ft)", hiveDistanceIn, hiveDistanceIn / 12.0));
+                        : String.format("%.1f in (%.2f ft) to %s", hiveDistanceIn, hiveDistanceIn / 12.0,
+                        distanceCell == null ? "?" : distanceCell));
                 telemetry.addLine("--- SHOOTER ---");
                 pollen.telemetry();
                 telemetry.addData("Flywheel held on", flywheelOn);

@@ -53,11 +53,11 @@ public class LaunchVelocityTable {
      * changes fastest there.
      */
     public LaunchVelocityTable() {
-        add(20.0, 730.0);  // TODO: TUNE close range
-        add(27.0, 770.0);  // TODO: TUNE mid range
-        add(34.0, 790.0);  // TODO: TUNE long range
-        add(40.0, 830.0);  // TODO: TUNE max range
-    } 
+        add(20.0, 715.0);  // TODO: TUNE close range
+        add(27.0, 745.0);  // TODO: TUNE mid range
+        add(34.0, 765.0);  // TODO: TUNE long range
+        add(80.0, 835.0);  // TODO: TUNE max range
+    }
     /**
      * Adds or replaces one measured point.
      *
