@@ -1,6 +1,11 @@
 package com.example.meepmeeptesting;
 
 import com.acmerobotics.roadrunner.AccelConstraint;
+import com.noahbres.meepmeep.roadrunner.entity.TurnActionStub;
+import com.noahbres.meepmeep.roadrunner.entity.TrajectoryActionStub;
+import com.acmerobotics.roadrunner.TurnConstraints;
+import com.acmerobotics.roadrunner.TrajectoryBuilderParams;
+import com.acmerobotics.roadrunner.ProfileParams;
 import com.acmerobotics.roadrunner.AngularVelConstraint;
 import com.acmerobotics.roadrunner.Arclength;
 import com.acmerobotics.roadrunner.MecanumKinematics;
@@ -53,13 +58,13 @@ public class MeepMeepTestingNikhil {
     static final boolean SHOW_2TIP_AUTO = false;
     static final boolean SHOW_HIVE_AUTOS = false;
     // Biobuzz_2_Tip_HiveAuto, both branches at once: orange = preload TIPPED, blue = preload did NOT tip.
-    static final boolean SHOW_2TIP_HIVE_BRANCHES = true;
+    static final boolean SHOW_2TIP_HIVE_BRANCHES = false;
     // Biobuzz_2_Tip_TurretAuto, both branches: magenta = preload TIPPED, green = preload did NOT tip. The turret
     // aims at the CELL the whole time, so the robot's heading is whatever drives fastest.
-    static final boolean SHOW_TURRET_2TIP = true;
+    static final boolean SHOW_TURRET_2TIP = false;
     // Biobuzz_2_Tip_FlowerFirst_Auto (pink): preload, bottom FLOWER (24,-55) shot at leftNear, FLOWER 1 shot at
     // (-52,-14), then the wall set only if the kit's time check allows it, then park in the zone's LEFT corner.
-    static final boolean SHOW_FLOWER_FIRST = true;
+    static final boolean SHOW_FLOWER_FIRST = false;
     // Which wall-set choice to draw (the robot picks it at run time from the time left):
     //   0 = no time: park straight from (-52,-14)  (what the offline timing predicts, parked ~22-23 s)
     //   1 = intake the wall set, then park (garden -> above the zone's right side -> left corner)
@@ -73,9 +78,96 @@ public class MeepMeepTestingNikhil {
     // (BiobuzzRobotConstants.flowerRampClearIn, HiveAutoKit.departFlower / leaveFlower).
     static final double FLOWER_RAMP_CLEAR_IN = 8.0;
 
+    // Biobuzz_2_Tip_Enhanced_Auto (gold), 360 TURRET robot driven by MecanumDriveEnhanced: start angled at the
+    // wall set (63,-14,280), preload at the RIGHT CELL, straight into the GARDEN, wall set shot at FLOWER 1's
+    // line-up pose (-42,-26.1,180), straight in and FLOWER 1 shot from the FLOWER, backward to the bottom FLOWER
+    // (22,-60) and the assurance shot from there, park (-51,-58). Every leg turns early, then drives straight.
+    // Timing is the enhanced motor-model profile (EnhancedProfile copy below), not MeepMeep's own.
+    static final boolean SHOW_ENHANCED_2TIP = true;
+    // Which bottom-FLOWER choice to draw (the robot picks it at run time from the time left):
+    //   0 = no time: park from FLOWER 1
+    //   1 = intake the bottom FLOWER, then park holding it for TeleOp
+    //   2 = intake the bottom FLOWER, assurance volley from it, then park
+    // Offline totals with PRELOAD_SPINUP_S = 4: 0 = 21.3 s, 1 = 28.5 s, 2 = 30.2 s (2 parks at ~27.7 s with a 1.5 s
+    // spin-up; driving is 13.7 s, the rest is 4 volleys + 2 FLOWER collects).
+    static final int ENHANCED_F2 = 2;
+    // Biobuzz_2_Tip_Enhanced_Auto.WALL_SET_DWELL_S / GARDEN_INTAKE_VEL.
+    static final double ENHANCED_WALL_DWELL_S = 0.40;
+    static final double ENHANCED_GARDEN_VEL = 8;
+    // Typical end convergence of MecanumDriveEnhanced at a shot pose (PRECISE leaves as soon as it settles).
+    static final double ENHANCED_CONVERGE_S = 0.15;
+    // Battery voltage the enhanced profile plans with (MecanumDriveEnhanced.planVoltage of a ~12.7 V battery).
+    static final double ENHANCED_PLAN_VOLTAGE = 12.0;
+
     // true: the old paths (before the head-on FLOWER approach) run too, so the two can be compared.
     //   2 TIP: old = white bot, new = orange bot.   3 TIP: old = green bot, new = red bot.
     static final boolean SHOW_OLD_PATHS = false;
+
+    /**
+     * The enhanced drive's motor model, as MecanumDriveEnhanced.rebuildModel builds it from MecanumDrive.PARAMS
+     * and MecanumDriveEnhanced.PARAMS. Keep in sync with those.
+     */
+    static EnhancedProfile.Model enhancedModel() {
+        double inPerTick = 0.00302457466918715, lateralInPerTick = 0.0022070891447778527, trackWidthTicks = 3844.150645250381;
+        EnhancedProfile.Model m = new EnhancedProfile.Model();
+        m.trackWidthIn = inPerTick * trackWidthTicks;
+        m.lateralMultiplier = inPerTick / lateralInPerTick;
+        m.kS = 0.968713083936775;
+        m.kV = 0.0004425249415471155 / inPerTick;
+        m.kA = 0.0001 / inPerTick;
+        m.voltage = ENHANCED_PLAN_VOLTAGE;
+        m.driveVoltageFraction = 0.93;
+        m.brakeCurrentFraction = 1.0;
+        m.maxWheelVel = 72;
+        m.maxWheelAccel = 140;
+        m.maxWheelDecel = 160;
+        m.maxPathAccel = 130;
+        m.maxPathDecel = 140;
+        m.maxCentripetalAccel = 160;
+        m.maxAngVel = 4.5;
+        m.resolution = 0.25;
+        return m;
+    }
+
+    static final EnhancedProfile.Model ENHANCED_MODEL = enhancedModel();
+    static final MecanumKinematics ENHANCED_KINEMATICS =
+            new MecanumKinematics(ENHANCED_MODEL.trackWidthIn, ENHANCED_MODEL.lateralMultiplier);
+
+    /** MecanumDriveEnhanced.vel(): wheel cruise speed the motor model allows, and the angular speed cap. */
+    static VelConstraint enhancedVel() {
+        return new MinVelConstraint(Arrays.asList(
+                ENHANCED_KINEMATICS.new WheelVelConstraint(ENHANCED_MODEL.cruiseWheelVel()),
+                new AngularVelConstraint(ENHANCED_MODEL.maxAngVel)));
+    }
+
+    /** MecanumDriveEnhanced.slowZone(): enhancedVel(), capped at inPerS while the robot is inside the zone. */
+    static VelConstraint enhancedSlowZone(java.util.function.Predicate<Pose2d> zone, double inPerS) {
+        VelConstraint v = enhancedVel();
+        return (robotPose, path, disp) -> {
+            double fast = v.maxRobotVel(robotPose, path, disp);
+            return zone.test(robotPose.value()) ? Math.min(fast, inPerS) : fast;
+        };
+    }
+
+    /**
+     * MecanumDriveEnhanced.actionBuilder(): every trajectory is re-timed by the motor model, and MeepMeep plays
+     * the re-timed one.
+     */
+    static TrajectoryActionBuilder enhancedBuilder(Pose2d beginPose) {
+        return new TrajectoryActionBuilder(
+                TurnActionStub::new,
+                traj -> new TrajectoryActionStub(EnhancedProfile.retime(traj, ENHANCED_MODEL)),
+                new TrajectoryBuilderParams(1e-6, new ProfileParams(0.25, 0.1, 1e-2)),
+                beginPose, 0.0,
+                new TurnConstraints(ENHANCED_MODEL.maxAngVel, -8, 8),
+                enhancedVel(), new ProfileAccelConstraint(-1000, 1000));
+    }
+
+    /** Biobuzz_2_Tip_Enhanced_Auto.approach(): {@code distance} back from {@code end} along the arrival tangent. */
+    static Pose2d enhancedApproach(Pose2d end, double tangentDeg, double distance) {
+        double t = Math.toRadians(tangentDeg);
+        return new Pose2d(end.position.x - distance * Math.cos(t), end.position.y - distance * Math.sin(t), end.heading.toDouble());
+    }
 
     /** The pose FLOWER_APPROACH_IN straight back from a FLOWER intake pose, facing the FLOWER. */
     static Pose2d flowerStaging(Pose2d flower) {
@@ -361,6 +453,11 @@ public class MeepMeepTestingNikhil {
         RoadRunnerBotEntity flowerFirstBot = new DefaultBotBuilder(meepMeep)
                 .setConstraints(50, 50, Math.toRadians(180), Math.toRadians(180), 15)
                 .setColorScheme(scheme(new Color(90, 0, 40), new Color(255, 80, 160), new Color(90, 0, 40), new Color(255, 110, 180)))
+                .build();
+
+        RoadRunnerBotEntity enhancedBot = new DefaultBotBuilder(meepMeep)
+                .setConstraints(60, 60, Math.toRadians(180), Math.toRadians(180), 15)
+                .setColorScheme(scheme(new Color(90, 70, 0), new Color(255, 200, 30), new Color(90, 70, 0), new Color(255, 215, 60)))
                 .build();
 
         RoadRunnerBotEntity turretTipBot = new DefaultBotBuilder(meepMeep)
@@ -1056,6 +1153,56 @@ public class MeepMeepTestingNikhil {
         }
         flowerFirstBot.runAction(flowerFirst.build());
 
+        // Biobuzz_2_Tip_Enhanced_Auto, leg by leg as the auto builds them (keep in sync).
+        {
+            Pose2d eBegin = new Pose2d(63.0, -14, Math.toRadians(280));
+            Pose2d eGardenEnd = new Pose2d(63, -65, Math.toRadians(285));
+            Pose2d eFlowerOne = new Pose2d(-57, -26.1, Math.toRadians(180));
+            Pose2d eStaging = flowerStaging(eFlowerOne);
+            Pose2d eFlowerTwo = new Pose2d(22, -60, Math.toRadians(-90));
+            Pose2d ePark = new Pose2d(-51, -58, Math.toRadians(0));
+            Pose2d eParkBack = new Pose2d(-51, -58, Math.toRadians(180));
+            VelConstraint eVel = enhancedVel();
+            AccelConstraint eAccel = new ProfileAccelConstraint(-1000, 1000);
+            VelConstraint eGardenVel = enhancedSlowZone(p -> p.position.x > 50 && p.position.y < -48, ENHANCED_GARDEN_VEL);
+            VelConstraint eFlowerOneVel = enhancedSlowZone(p -> Math.hypot(p.position.x - eFlowerOne.position.x, p.position.y - eFlowerOne.position.y) < 5, 18);
+            VelConstraint eFlowerTwoVel = enhancedSlowZone(p -> Math.hypot(p.position.x - eFlowerTwo.position.x, p.position.y - eFlowerTwo.position.y) < 5, 18);
+
+            TrajectoryActionBuilder e = enhancedBuilder(eBegin)
+                    .waitSeconds(PRELOAD_SPINUP_S + VOLLEY_S)   // preload volley, turret at the RIGHT CELL
+                    .setTangent(Math.toRadians(-108))   // startToGarden
+                    .splineToSplineHeading(eGardenEnd, Math.toRadians(-79), eGardenVel, eAccel)
+                    .waitSeconds(ENHANCED_WALL_DWELL_S)
+                    .setTangent(Math.toRadians(115.4))   // gardenToStaging: turn to 180 first, then straight
+                    .splineToSplineHeading(new Pose2d(30.1, -49.3, Math.toRadians(180)), Math.toRadians(165.2), eVel, eAccel)
+                    .splineToConstantHeading(new Vector2d(-20.4, -40.1), Math.toRadians(165.0), eVel, eAccel)
+                    .splineToConstantHeading(eStaging.position, Math.toRadians(138.8), eVel, eAccel)
+                    .waitSeconds(ENHANCED_CONVERGE_S + VOLLEY_S)   // wall-set volley, lined up with FLOWER 1
+                    .setTangent(Math.toRadians(180))   // stagingToFlowerOne (ramp lowers on the way)
+                    .splineToConstantHeading(eFlowerOne.position, Math.toRadians(180), eFlowerOneVel, eAccel)
+                    .waitSeconds(FLOWER_COLLECT_TIME + VOLLEY_S);   // collect, then FLOWER 1 volley from the FLOWER
+            if (ENHANCED_F2 == 0) {
+                e = e.setTangent(Math.toRadians(0))   // flowerOneToPark
+                        .splineToConstantHeading(new Vector2d(eFlowerOne.position.x + FLOWER_RAMP_CLEAR_IN, eFlowerOne.position.y), Math.toRadians(-33.3), eVel, eAccel)
+                        .splineToSplineHeading(new Pose2d(-48.0, -32.1, Math.toRadians(180)), Math.toRadians(-103.0), eVel, eAccel)
+                        .splineToSplineHeading(enhancedApproach(eParkBack, -90, 4), Math.toRadians(-90), eVel, eAccel)
+                        .splineToConstantHeading(eParkBack.position, Math.toRadians(-90), eVel, eAccel);
+            } else {
+                e = e.setTangent(Math.toRadians(0))   // flowerOneToFlowerTwo: backward, turn at the end
+                        .splineToConstantHeading(new Vector2d(eFlowerOne.position.x + FLOWER_RAMP_CLEAR_IN, eFlowerOne.position.y), Math.toRadians(-36.2), eVel, eAccel)
+                        .splineToSplineHeading(new Pose2d(-0.5, -39.0, Math.toRadians(195.4)), Math.toRadians(-5.5), eVel, eAccel)
+                        .splineToSplineHeading(enhancedApproach(eFlowerTwo, -90, 10), Math.toRadians(-90), eVel, eAccel)
+                        .splineToConstantHeading(eFlowerTwo.position, Math.toRadians(-90), eFlowerTwoVel, eAccel)
+                        .waitSeconds(FLOWER_COLLECT_TIME + (ENHANCED_F2 == 2 ? VOLLEY_S : 0))   // collect (+ assurance volley)
+                        .setTangent(Math.toRadians(90))   // flowerTwoToPark
+                        .splineToConstantHeading(new Vector2d(eFlowerTwo.position.x, eFlowerTwo.position.y + FLOWER_RAMP_CLEAR_IN), Math.toRadians(106.1), eVel, eAccel)
+                        .splineToSplineHeading(new Pose2d(0.3, -37.9, Math.toRadians(-5.3)), Math.toRadians(175.9), eVel, eAccel)
+                        .splineToSplineHeading(enhancedApproach(ePark, -90, 4), Math.toRadians(-90), eVel, eAccel)
+                        .splineToConstantHeading(ePark.position, Math.toRadians(-90), eVel, eAccel);
+            }
+            enhancedBot.runAction(e.build());
+        }
+
         // Load the 2026-27 BioBuzz field image from disk.
         // >>> Change this path to wherever you saved the BioBuzz field PNG. <<<
         //   Windows: "C:\\Users\\YourName\\Documents\\biobuzz_field.png"
@@ -1080,6 +1227,7 @@ public class MeepMeepTestingNikhil {
         if (SHOW_PRELOAD_AUTO) meepMeep.addEntity(preloadBot);
         if (SHOW_PARK_AUTO) meepMeep.addEntity(parkBot);
         if (SHOW_LEFT_PRELOAD_AUTO) meepMeep.addEntity(leftPreloadBot);
+        if (SHOW_ENHANCED_2TIP) meepMeep.addEntity(enhancedBot);
         meepMeep.start();
     }
 }

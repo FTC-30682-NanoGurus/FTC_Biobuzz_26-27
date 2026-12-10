@@ -638,7 +638,7 @@ public class MecaTank extends Subsystem {
      * Deliberately looser than the axis limits so it only bites on genuine combined transients and
      * stays out of the way of normal driving.
      */
-    public static double WHEEL_POWER_SLEW = 12.0; // Previously 8.0
+    public static double WHEEL_POWER_SLEW = 20.0; // Previously 12.0
 
     /**
      * Whether the wheel-power backstop stays active while the override button is held.
@@ -800,7 +800,7 @@ public class MecaTank extends Subsystem {
      * Lower it if you want the strafe to stay fast; raise it if you cannot turn hard enough while
      * strafing. 0 would mean no rotation at all at full translation.
      */
-    public static double TURN_RESERVE = 0.25;
+    public static double TURN_RESERVE = 0.15; // Previously 0.25
 
     /**
      * Traction control. Compares commanded ground speed against what the odometry pods actually

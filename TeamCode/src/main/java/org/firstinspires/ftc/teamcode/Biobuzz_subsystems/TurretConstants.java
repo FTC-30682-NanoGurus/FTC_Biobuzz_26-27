@@ -85,7 +85,7 @@ public class TurretConstants {
      * turret auto and the tuning opmode all read it live. Keep it a few degrees short of the hard
      * stops / cable limit.
      */
-    public static double TURRET_LIMIT_DEG = 90.0;
+    public static double TURRET_LIMIT_DEG = 180.0;
 
     /** Past a limit by more than this, DEGREES, the motor is never pushed further out. */
     public static double TURRET_LIMIT_OVERSHOOT_DEG = 3.0;

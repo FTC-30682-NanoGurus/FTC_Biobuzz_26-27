@@ -403,6 +403,17 @@ public class Intake2_0 {
         flowerIntakeActive = false;
     }
 
+    /**
+     * A turret auto shoots while still seated at the FLOWER: intake off but the ramp STAYS DOWN, so it
+     * does not swing up into the FLOWER. HiveAutoKit.leaveFlower raises it once the robot has backed
+     * flowerRampClearIn away.
+     */
+    public void endFlowerIntakeKeepRamp() {
+        if (!flowerIntakeActive) return;
+        stopIntakeToGate();
+        flowerIntakeActive = false;
+    }
+
     /** A new (wall) intake takes over from a FLOWER intake: ramp up, the rollers carry on. */
     private void endFlowerIntakeKeepRunning() {
         if (!flowerIntakeActive) return;

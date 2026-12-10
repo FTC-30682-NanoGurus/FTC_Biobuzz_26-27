@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 750,
+        pollenFixedShootingVel = 1280, //Overshooter: 750
             nectarFixedShootingVel = 1850;
 
     /**
@@ -52,7 +52,7 @@ public class BiobuzzRobotConstants {
      * if it reads a negative velocity while spinning, flip it.
      */
     public static boolean
-        pollenFlywheelReversed = false,
+        pollenFlywheelReversed = true,
         nectarFlywheelReversed = true,
         intakeReversed = true;
 
