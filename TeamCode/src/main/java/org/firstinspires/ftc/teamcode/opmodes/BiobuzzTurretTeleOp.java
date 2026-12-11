@@ -289,13 +289,13 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      */
     public static boolean ALIGN_GEOMETRY_FROM_TURRET = true;
     /**
-     * With no aiming (auto-align off, turret tracking off) the HIVE distance - and so the velocity
-     * table - is measured to the CELL the shooter is POINTED at (turret forward), so after a tip the
-     * driver just points at the newly-up CELL. false = to our CELL on the robot's half of the field
-     * (x < 0 / x > 0), which is wrong close to the HIVE: the robot can face the right CELL from left
-     * of centre. With auto-align or tracking on, the aimed CELL is always used. Read live.
+     * With turret tracking OFF, the HIVE distance - and so the velocity table - is measured exactly as
+     * with tracking on: from the turret's shooter exit (aimed) to the CELL tracking would aim at
+     * (HiveAligner.targetCellPoint: our CELL on the robot's half), from the odometry pose. So the
+     * velocity is right anywhere on the field, whichever way the robot or turret points.
+     * true = the old way: to the CELL the shooter is POINTED at (turret forward). Read live.
      */
-    public static boolean DISTANCE_TO_POINTED_CELL = true;
+    public static boolean DISTANCE_TO_POINTED_CELL = false;
 
     // ---- wheel lock / drive while aiming ---------------------------------------------------------
     /** While RT is held the robot holds the spot where RT was pressed against pushes. */
@@ -843,16 +843,17 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         if (!tracking) {
             turret.setManualPower(0.0);
             turret.update();
-            // HIVE distance (velocity table, telemetry) without any aiming: measured from where the
-            // shooter exit is with the turret facing forward, to the CELL it points at
-            // (DISTANCE_TO_POINTED_CELL) or to our CELL on the robot's half.
+            // HIVE distance (velocity table, telemetry) with tracking off: the same distance tracking
+            // would use (turret exit -> the CELL it would aim at, odometry pose), or with
+            // DISTANCE_TO_POINTED_CELL the old distance to the CELL the shooter points at.
             if (ALIGN_GEOMETRY_FROM_TURRET) copyAlignGeometry();
             if (DISTANCE_TO_POINTED_CELL) {
                 hiveDistanceIn = aligner.distanceToCellInLine(pose);
                 distanceCell = aligner.lineCellLabel();
             } else {
-                hiveDistanceIn = aligner.distanceToHive(pose);
-                distanceCell = aligner.distanceCellLabel(pose);
+                double[] tp = aligner.targetCellPoint(pose);
+                hiveDistanceIn = tp == null ? Double.NaN : Turret.exitDistanceIn(pose, tp[0], tp[1]);
+                distanceCell = aligner.targetCellLabel(pose);
             }
             aimNote = (trackingOffByDriver ? "tracking OFF (gamepad2 BACK)" : "tracking disabled")
                     + " - turret motor braked at power 0";

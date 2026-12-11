@@ -20,6 +20,7 @@ import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 import org.openftc.easyopencv.OpenCvCamera;
 import org.openftc.easyopencv.OpenCvCameraRotation;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -55,7 +56,7 @@ public class DecodeCAM extends Subsystem{
         if (aprilTagProcessor == null) {
             aprilTagProcessor = new AprilTagProcessor.Builder()
                     .setTagFamily(AprilTagProcessor.TagFamily.TAG_36h11)
-                    .setTagLibrary(org.firstinspires.ftc.vision.apriltag.AprilTagGameDatabase.getCurrentGameTagLibrary())
+                    .setTagLibrary(org.firstinspires.ftc.vision.apriltag.AprilTagGameDatabase.getDecodeTagLibrary())
                     .setOutputUnits(INCH, AngleUnit.RADIANS)
                     .setCameraPose(new Position(INCH, 0, 5, 4, 0), new YawPitchRollAngles(AngleUnit.DEGREES, 0, 43.3, 0, 0))
                     .setDrawTagID(drawAnnotations)
@@ -90,7 +91,11 @@ public class DecodeCAM extends Subsystem{
         }
 
         // Use the first valid detection
-        AprilTagDetection detection = currentDetections.get(0);
+        AprilTagSingleDetection detection = null;
+        for (AprilTagDetection d : currentDetections) {
+            if (d instanceof AprilTagSingleDetection) { detection = (AprilTagSingleDetection) d; break; }
+        }
+        if (detection == null) return null;
 
         if (detection.metadata != null && detection.ftcPose != null) {
 
@@ -125,7 +130,9 @@ public class DecodeCAM extends Subsystem{
         AprilTagDetection visibleTag = null;
         Pose2d tagFieldPose = null;
 
-        for (AprilTagDetection detection : currentDetections) {
+        for (AprilTagDetection raw : currentDetections) {
+            if (!(raw instanceof AprilTagSingleDetection)) continue;
+            AprilTagSingleDetection detection = (AprilTagSingleDetection) raw;
             if (detection.metadata != null) {
                 if (detection.id == 20) {
                     visibleTag = detection;
@@ -174,7 +181,9 @@ public class DecodeCAM extends Subsystem{
         List<AprilTagDetection> detections = aprilTagProcessor.getDetections();
         if (detections.isEmpty()) return "No Tag";
 
-        for (AprilTagDetection tag : detections) {
+        for (AprilTagDetection raw : detections) {
+            if (!(raw instanceof AprilTagSingleDetection)) continue;
+            AprilTagSingleDetection tag = (AprilTagSingleDetection) raw;
             switch (tag.id) {
                 case 21: motif = "GPP";
                 case 22: motif = "PGP";
@@ -190,7 +199,9 @@ public class DecodeCAM extends Subsystem{
         List<AprilTagDetection> currentDetections = aprilTagProcessor.getDetections();
         telemetry.addData("# AprilTags Detected", currentDetections.size());
 
-        for (AprilTagDetection detection : currentDetections) {
+        for (AprilTagDetection raw : currentDetections) {
+            if (!(raw instanceof AprilTagSingleDetection)) continue;
+            AprilTagSingleDetection detection = (AprilTagSingleDetection) raw;
             if (detection.metadata != null) {
 
                 telemetry.addLine(String.format("\n==== (ID %d) %s", detection.id, detection.metadata.name));

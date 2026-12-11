@@ -15,6 +15,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagLibrary;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 
@@ -316,7 +317,9 @@ public class HiveWatcher {
             for (int i = 0; i < 4; i++) t.has[i] = false;
         }
         long frameNanos = 0;
-        for (AprilTagDetection d : detections) {
+        for (AprilTagDetection raw : detections) {
+            if (!(raw instanceof AprilTagSingleDetection)) continue;
+            AprilTagSingleDetection d = (AprilTagSingleDetection) raw;
             if (d.metadata == null || d.ftcPose == null) continue;
             Track t = left.owns(d.id) ? left : right.owns(d.id) ? right : null;
             if (t == null) {

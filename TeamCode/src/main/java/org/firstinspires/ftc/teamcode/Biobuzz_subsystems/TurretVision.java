@@ -15,9 +15,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.stream.CameraStreamSource;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TurretConstants.Alliance;
 import org.firstinspires.ftc.vision.VisionPortal;
-// ===== BEGIN SDK 12 CLUSTER CODE - DISABLED =====
-// import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
-// ===== END SDK 12 CLUSTER CODE - DISABLED =====
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagGameDatabase;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
@@ -45,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  * <h2>Target selection, in order</h2>
  * <ol>
  *   <li><b>Cluster, not single tag.</b> BioBuzz goals are always four-tag clusters, so anything
- *       that is not an {@code AprilTagClusterDetection} is skipped outright.</li>
+ *       that is not an {@link AprilTagClusterDetection} is skipped outright.</li>
  *   <li><b>Alliance, from the metadata NAME.</b> Cluster names begin with 'R' or 'B'. This is the
  *       authoritative selector - not which half of the field the robot happens to be standing in,
  *       which is only ever a last-resort guess elsewhere in this subsystem.</li>
@@ -56,19 +54,6 @@ import java.util.concurrent.TimeUnit;
  *       one with the most tags visible is chosen, because coverage is also a direct proxy for how
  *       well-conditioned the pose solution is.</li>
  * </ol>
- *
- * <h2>CLUSTER DETECTION IS CURRENTLY DISABLED</h2>
- * This project builds against FTC SDK 10.1.0, which does not contain
- * {@code AprilTagClusterDetection} - that class arrives with the BioBuzz season SDK 12.0.0.
- * Every line that touches it is parked inside blocks marked
- * {@code ===== BEGIN/END SDK 12 CLUSTER CODE - DISABLED =====}, and the complete working versions
- * are saved at {@code TeamCode/sdk12-cluster-backup/}.
- *
- * What still works: the VisionPortal, the C920 manual exposure/gain/white-balance/focus setup, the
- * crosshair overlay, and every accessor. What does not: {@link #getAllianceTargets} always returns
- * an empty list, so the turret flies on odometry and the surveyed hive coordinates alone and
- * {@code readyToFire()} never goes true. That is the safe failure - it holds fire rather than
- * shooting blind.
  *
  * <h2>Null-safety</h2>
  * Every accessor tolerates a portal that is still initializing, a camera that failed to open, and
@@ -449,46 +434,37 @@ public class TurretVision {
         int clusters = 0;
         int rejectedAlliance = 0, rejectedFlipped = 0, rejectedCoverage = 0;
 
-        // ===== BEGIN SDK 12 CLUSTER CODE - DISABLED =====
-        // Restore this loop together with the import, buildTarget() and the tuning opmode's
-        // listing. Full copy at TeamCode/sdk12-cluster-backup/TurretVision.java.bak
-        //
-        // for (AprilTagDetection detection : detections) {
-        //     // A BioBuzz goal is always a four-tag CLUSTER. A lone AprilTagSingleDetection here is
-        //     // either a stray tag or one corner of a cluster the SDK could not group, and its pose
-        //     // is far too weak to shoot on, so it is skipped rather than used.
-        //     if (!(detection instanceof AprilTagClusterDetection)) continue;
-        //     AprilTagClusterDetection cluster = (AprilTagClusterDetection) detection;
-        //     clusters++;
-        //
-        //     // A cluster detection is guaranteed to carry metadata, so there is nothing to
-        //     // null-check there - but ftcPose can still be absent if the solver failed this frame.
-        //     if (cluster.ftcPose == null) continue;
-        //
-        //     if (allianceOf(cluster.metadata.name) != alliance) {
-        //         rejectedAlliance++;
-        //         continue;
-        //     }
-        //
-        //     if (Math.abs(cluster.ftcPose.roll) >= TurretConstants.SCORABLE_MAX_ROLL_DEG) {
-        //         // Opening is facing away or down. Shooting at it scores nothing.
-        //         rejectedFlipped++;
-        //         continue;
-        //     }
-        //
-        //     double coverage = normalizeCoverage(cluster.percentClusterFound);
-        //     if (coverage < TurretConstants.MIN_PERCENT_CLUSTER_FOUND) {
-        //         rejectedCoverage++;
-        //         continue;
-        //     }
-        //
-        //     out.add(buildTarget(cluster, coverage, alliance));
-        // }
-        // ===== END SDK 12 CLUSTER CODE - DISABLED =====
+        for (AprilTagDetection detection : detections) {
+            // A BioBuzz goal is always a four-tag CLUSTER. A lone AprilTagSingleDetection here is
+            // either a stray tag or one corner of a cluster the SDK could not group, and its pose
+            // is far too weak to shoot on, so it is skipped rather than used.
+            if (!(detection instanceof AprilTagClusterDetection)) continue;
+            AprilTagClusterDetection cluster = (AprilTagClusterDetection) detection;
+            clusters++;
 
-        // Referenced below so the counters do not become dead locals while the loop is parked.
-        clusters = 0;
-        rejectedAlliance = rejectedFlipped = rejectedCoverage = 0;
+            // A cluster detection is guaranteed to carry metadata, so there is nothing to
+            // null-check there - but ftcPose can still be absent if the solver failed this frame.
+            if (cluster.ftcPose == null) continue;
+
+            if (allianceOf(cluster.metadata.name) != alliance) {
+                rejectedAlliance++;
+                continue;
+            }
+
+            if (Math.abs(cluster.ftcPose.roll) >= TurretConstants.SCORABLE_MAX_ROLL_DEG) {
+                // Opening is facing away or down. Shooting at it scores nothing.
+                rejectedFlipped++;
+                continue;
+            }
+
+            double coverage = normalizeCoverage(cluster.percentClusterFound);
+            if (coverage < TurretConstants.MIN_PERCENT_CLUSTER_FOUND) {
+                rejectedCoverage++;
+                continue;
+            }
+
+            out.add(buildTarget(cluster, coverage, alliance));
+        }
 
         lastClusterCount = clusters;
 
@@ -524,57 +500,54 @@ public class TurretVision {
         return all.isEmpty() ? null : all.get(0);
     }
 
-    // ===== BEGIN SDK 12 CLUSTER CODE - DISABLED =====
-    // Full copy at TeamCode/sdk12-cluster-backup/TurretVision.java.bak
-//     /** Copies the chosen cluster into an immutable {@link TurretTarget}, computing the tip signal. */
-//     private TurretTarget buildTarget(AprilTagClusterDetection cluster,
-//                                      double coverage,
-//                                      Alliance alliance) {
-//         String name = cluster.metadata.name;
-//         double roll = cluster.ftcPose.roll;
-//
-//         // ---- TRANSITIONING: is THIS hive mid-tip right now? ------------------------------------
-//         //
-//         // Tracked per cluster name, not globally, because an alliance has two hives and one can be
-//         // tipping while the other is perfectly shootable. A single shared flag would hold fire on
-//         // both.
-//         //
-//         // Two independent signs, either of which is enough:
-//         //
-//         //  1. Roll is approaching the +-90 flip point. A cell passing through 90 degrees has an
-//         //     opening that is edge-on and closing, and a pose solution that is about to become
-//         //     ill-conditioned. Firing into it wastes the ball.
-//         //  2. Coverage collapsed since the previous frame. A hive rotating away sheds visible tags
-//         //     quickly, faster than a robot driving past occludes them, so a sharp drop is a decent
-//         //     tip detector even before the roll has moved much.
-//         //
-//         // While this flag is set the controller FREEZES that hive's estimate rather than tracking a
-//         // rotating cell across the field, and blocks firing at it.
-//         boolean nearFlip = Math.abs(roll)
-//                 >= (TurretConstants.SCORABLE_MAX_ROLL_DEG - TurretConstants.TRANSITION_ROLL_MARGIN_DEG);
-//
-//         Double previousCoverage = lastCoverageByName.get(name);
-//         boolean coverageCollapsed = previousCoverage != null
-//                 && (previousCoverage - coverage) >= TurretConstants.TRANSITION_COVERAGE_DROP_PCT;
-//         lastCoverageByName.put(name, coverage);
-//
-//         boolean transitioning = nearFlip || coverageCollapsed;
-//
-//         return new TurretTarget(
-//                 name,
-//                 alliance,
-//                 cluster.ftcPose.bearing,
-//                 cluster.ftcPose.range,
-//                 cluster.ftcPose.x,
-//                 cluster.ftcPose.y,
-//                 cluster.ftcPose.z,
-//                 roll,
-//                 coverage,
-//                 true,               // scorable - already gated by the caller
-//                 transitioning,
-//                 cluster.frameAcquisitionNanoTime);
-//     }
-    // ===== END SDK 12 CLUSTER CODE - DISABLED =====
+    /** Copies the chosen cluster into an immutable {@link TurretTarget}, computing the tip signal. */
+    private TurretTarget buildTarget(AprilTagClusterDetection cluster,
+                                     double coverage,
+                                     Alliance alliance) {
+        String name = cluster.metadata.name;
+        double roll = cluster.ftcPose.roll;
+
+        // ---- TRANSITIONING: is THIS hive mid-tip right now? ------------------------------------
+        //
+        // Tracked per cluster name, not globally, because an alliance has two hives and one can be
+        // tipping while the other is perfectly shootable. A single shared flag would hold fire on
+        // both.
+        //
+        // Two independent signs, either of which is enough:
+        //
+        //  1. Roll is approaching the +-90 flip point. A cell passing through 90 degrees has an
+        //     opening that is edge-on and closing, and a pose solution that is about to become
+        //     ill-conditioned. Firing into it wastes the ball.
+        //  2. Coverage collapsed since the previous frame. A hive rotating away sheds visible tags
+        //     quickly, faster than a robot driving past occludes them, so a sharp drop is a decent
+        //     tip detector even before the roll has moved much.
+        //
+        // While this flag is set the controller FREEZES that hive's estimate rather than tracking a
+        // rotating cell across the field, and blocks firing at it.
+        boolean nearFlip = Math.abs(roll)
+                >= (TurretConstants.SCORABLE_MAX_ROLL_DEG - TurretConstants.TRANSITION_ROLL_MARGIN_DEG);
+
+        Double previousCoverage = lastCoverageByName.get(name);
+        boolean coverageCollapsed = previousCoverage != null
+                && (previousCoverage - coverage) >= TurretConstants.TRANSITION_COVERAGE_DROP_PCT;
+        lastCoverageByName.put(name, coverage);
+
+        boolean transitioning = nearFlip || coverageCollapsed;
+
+        return new TurretTarget(
+                name,
+                alliance,
+                cluster.ftcPose.bearing,
+                cluster.ftcPose.range,
+                cluster.ftcPose.x,
+                cluster.ftcPose.y,
+                cluster.ftcPose.z,
+                roll,
+                coverage,
+                true,               // scorable - already gated by the caller
+                transitioning,
+                cluster.frameAcquisitionNanoTime);
+    }
 
     /**
      * Decodes alliance from a BioBuzz cluster name. Names begin with 'R' for red and 'B' for blue.

@@ -30,6 +30,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
 import org.firstinspires.ftc.teamcode.roadrunner.MecanumDrive;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagLibrary;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 
@@ -762,7 +763,9 @@ public class BiobuzzHiveAutoAlignTest extends LinearOpMode {
             c.upright = c.inverted = 0;
         }
         long frameNanos = 0;
-        for (AprilTagDetection det : dets) {
+        for (AprilTagDetection raw : dets) {
+            if (!(raw instanceof AprilTagSingleDetection)) continue;
+            AprilTagSingleDetection det = (AprilTagSingleDetection) raw;
             // Only our alliance's eight IDs; everything else is dropped before any maths.
             if (det.metadata == null || det.ftcPose == null) continue;
             Cell owner = null;

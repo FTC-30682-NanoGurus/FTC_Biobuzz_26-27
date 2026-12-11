@@ -25,6 +25,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.teamcode.roadrunner.MecanumDrive;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagLibrary;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 
@@ -85,16 +86,18 @@ public class HiveAligner {
      */
     public static boolean SIDE_TARGETING = true;
     /**
-     * Correct the robot's x/y from the camera: once a CELL's whole tag cluster has been tracked for
-     * RELOCALIZE_MIN_FRAMES frames and its estimate is within RELOCALIZE_MAX_SIGMA_IN, a difference
-     * from its surveyed position of more than RELOCALIZE_THRESHOLD_IN moves the robot pose by that
-     * difference (heading is left to odometry). After a default (guessed) start pose the first such
-     * fix is taken whatever its size. Never while aiming.
+     * Correct the robot's x/y from the camera WHENEVER it sees our tags well: once a CELL has been
+     * tracked for RELOCALIZE_MIN_FRAMES frames (all 4 tags, or a partial view whose per-tag offsets
+     * are already learned) and its estimate is within RELOCALIZE_MAX_SIGMA_IN, a difference from its
+     * surveyed position of more than RELOCALIZE_THRESHOLD_IN moves the robot pose by that difference
+     * (heading is left to the IMU). Then odometry carries on from the corrected pose, and the next
+     * fix can come RELOCALIZE_MIN_FRAMES frames later while the tags stay in view. After a default
+     * (guessed) start pose the first fix is taken whatever its size. Never while shooting.
      */
     public static boolean RELOCALIZE_ENABLED = true;
-    public static double RELOCALIZE_THRESHOLD_IN = 4.0;
+    public static double RELOCALIZE_THRESHOLD_IN = 1.0;
     public static double RELOCALIZE_MAX_SIGMA_IN = 1.0;
-    public static int RELOCALIZE_MIN_FRAMES = 10;
+    public static int RELOCALIZE_MIN_FRAMES = 5;
     /** Aim point minus tag-cluster centre, INCHES, away from the HIVE centre / toward our wall. */
     public static double AIM_OFFSET_OUTWARD_IN = 0.0;
     public static double AIM_OFFSET_TOWARD_ALLIANCE_IN = 0.0;
@@ -151,6 +154,35 @@ public class HiveAligner {
      * camera-tracked CELL estimate, which a partial / off-centre view of the tags can drag far away.
      */
     public static boolean DISTANCE_FROM_SURVEYED = true;
+    /**
+     * AIM (turret tracking and auto-align) at the same point the distance uses: the CELL's SURVEYED
+     * position from the ODOMETRY pose, once the pose is in field coordinates. The camera then only
+     * corrects the robot pose (RELOCALIZE_ENABLED); it never steers the aim directly, so a partial
+     * tag view, a re-acquire or a swinging HIVE cannot pull the turret off. false = aim at the
+     * camera-tracked CELL estimate (the old behaviour).
+     */
+    public static boolean AIM_FROM_SURVEYED = true;
+
+    // ---- camera pose fixes: only from good frames ---------------------------------------------
+    /** No CELL measurement at all from a frame taken while the robot moved faster than this, in/s (blur). */
+    public static double VISION_MAX_SPEED_IN_S = 40.0;
+    /**
+     * No pose fix from a frame taken while the robot moved faster than this, in/s, or turned faster
+     * than RELOCALIZE_MAX_TURN_DEG_S. Odometry carries the pose while driving; the camera corrects it
+     * when the robot is (nearly) still, where its frames are sharp and their timing does not matter.
+     */
+    public static double RELOCALIZE_MAX_SPEED_IN_S = 30.0;
+    public static double RELOCALIZE_MAX_TURN_DEG_S = 90.0;
+    /**
+     * HIVE motion (a tip): each tag's height is followed with a fast and a slow filter; when they
+     * differ by more than HIVE_MOTION_IN the CELL is MOVING, and its frames neither update its
+     * estimate nor fix the pose until HIVE_SETTLE_S after it is still again. A tip moves the tags
+     * ~15 in up or down over 2.5-5 s, so it shows here well before the CELL reads as flipped.
+     */
+    public static double HIVE_MOTION_IN = 1.0;
+    public static double HIVE_SETTLE_S = 0.5;
+    public static double HEIGHT_FAST_ALPHA = 0.5;
+    public static double HEIGHT_SLOW_ALPHA = 0.05;
 
     // ---- vision and estimate (as BiobuzzHiveAutoAlignTest) ------------------------------------
     public static double TAG_SIZE_IN = 3.25;
@@ -197,6 +229,8 @@ public class HiveAligner {
         int goodFrames = 0;
         /** The last measurement was accepted by the filter as tracking (not acquired, not gated). */
         boolean accepted = false;
+        /** The last measurement had every visible tag's offset from the cluster centre learned. */
+        boolean allLearned = false;
         String lastResult = "never seen";
 
         final double[] offX = new double[4], offY = new double[4];
@@ -204,7 +238,14 @@ public class HiveAligner {
 
         int n, upright, inverted;
         final int[] ids = new int[4];
-        final double[] fwd = new double[4], left = new double[4];
+        final double[] fwd = new double[4], left = new double[4], up = new double[4];
+
+        /** Per tag: fast / slow filtered height (inches above the camera frame's origin) and when it was last seen. */
+        final double[] hFast = new double[4], hSlow = new double[4];
+        final long[] hSeen = new long[4];
+        /** The HIVE is moving (or only just stopped) at this CELL until this frame time. */
+        long movingUntilNanos = 0;
+        boolean moving = false;
 
         Cell(String label, int firstId, double surveyX, double surveyY) {
             this.label = label;
@@ -239,7 +280,7 @@ public class HiveAligner {
     private static final int HISTORY = 128;
     private final long[] histT = new long[HISTORY];
     private final double[] histX = new double[HISTORY], histY = new double[HISTORY];
-    private final double[] histH = new double[HISTORY], histW = new double[HISTORY];
+    private final double[] histH = new double[HISTORY], histW = new double[HISTORY], histV = new double[HISTORY];
     private int histHead = -1, histCount = 0;
 
     private boolean engaged = false;
@@ -425,7 +466,8 @@ public class HiveAligner {
             stepS = Range.clip(ownDt, 0.001, 0.1);
         }
         lastHeading = heading;
-        pushPose(nowNanos, pose.position.x, pose.position.y, pose.heading.toDouble(), measuredYawRate);
+        double speed = robotVel == null ? 0.0 : robotVel.linearVel.norm();
+        pushPose(nowNanos, pose.position.x, pose.position.y, pose.heading.toDouble(), measuredYawRate, speed);
         double q = PROCESS_NOISE_IN * PROCESS_NOISE_IN * stepS;
         for (Cell c : cells) {
             if (c.hasEstimate) {
@@ -494,11 +536,11 @@ public class HiveAligner {
         }
 
         if (!aimPointSet) {
-            aimX = target.ex;
-            aimY = target.ey;
+            aimX = aimSrcX(target);
+            aimY = aimSrcY(target);
             aimPointSet = true;
         } else {
-            double ddx = target.ex - aimX, ddy = target.ey - aimY;
+            double ddx = aimSrcX(target) - aimX, ddy = aimSrcY(target) - aimY;
             double d = Math.hypot(ddx, ddy), step = AIM_POINT_SLEW_IN_S * dt;
             if (d > step) {
                 ddx *= step / d;
@@ -574,11 +616,11 @@ public class HiveAligner {
         }
         if (turretCell == null) return null;
         if (!turretAimSet) {
-            turretAimX = turretCell.ex;
-            turretAimY = turretCell.ey;
+            turretAimX = aimSrcX(turretCell);
+            turretAimY = aimSrcY(turretCell);
             turretAimSet = true;
         } else {
-            double ddx = turretCell.ex - turretAimX, ddy = turretCell.ey - turretAimY;
+            double ddx = aimSrcX(turretCell) - turretAimX, ddy = aimSrcY(turretCell) - turretAimY;
             double d = Math.hypot(ddx, ddy), step = AIM_POINT_SLEW_IN_S * stepS;
             if (d > step) {
                 ddx *= step / d;
@@ -597,6 +639,30 @@ public class HiveAligner {
     public double[] turretDistancePoint() {
         if (turretCell == null || !distKnown(turretCell)) return null;
         return new double[]{distX(turretCell), distY(turretCell)};
+    }
+
+    /**
+     * The CELL the turret aims at - or would aim at if tracking were on - and the point the HIVE
+     * distance is measured to, {x, y} INCHES; null if no CELL is known. With SIDE_TARGETING and a field
+     * pose: our CELL on the robot's half, so the distance (velocity table) is right wherever the
+     * robot or turret is pointing.
+     */
+    public double[] targetCellPoint(Pose2d pose) {
+        Cell c = targetCellFor(pose);
+        return c == null || !distKnown(c) ? null : new double[]{distX(c), distY(c)};
+    }
+
+    public String targetCellLabel(Pose2d pose) {
+        Cell c = targetCellFor(pose);
+        return c == null ? null : c.label;
+    }
+
+    private Cell targetCellFor(Pose2d pose) {
+        if (sideTargeting()) {
+            Cell side = sideCell(pose);
+            if (side != null) return side;
+        }
+        return turretCell != null ? turretCell : pickTarget(pose);
     }
 
     /** Label of the CELL the turret is on, or null. */
@@ -693,7 +759,9 @@ public class HiveAligner {
             c.upright = c.inverted = 0;
         }
         long frameNanos = 0;
-        for (AprilTagDetection det : dets) {
+        for (AprilTagDetection raw : dets) {
+            if (!(raw instanceof AprilTagSingleDetection)) continue;
+            AprilTagSingleDetection det = (AprilTagSingleDetection) raw;
             if (det.metadata == null || det.ftcPose == null) continue;
             Cell owner = null;
             for (Cell c : cells) if (c.owns(det.id)) owner = c;
@@ -702,6 +770,7 @@ public class HiveAligner {
             owner.ids[owner.n] = det.id - owner.firstId;
             owner.fwd[owner.n] = rb[0];
             owner.left[owner.n] = rb[1];
+            owner.up[owner.n] = rb[2];
             owner.n++;
             double roll = wrapDeg(det.ftcPose.roll - TurretConstants.CAMERA_MOUNT_ROLL_DEG);
             if (Math.abs(roll) < UPRIGHT_ROLL_LIMIT_DEG) owner.upright++;
@@ -728,10 +797,44 @@ public class HiveAligner {
                 c.lastResult = "turning too fast (blur)";
                 continue;
             }
+            if (cap[4] > VISION_MAX_SPEED_IN_S) {
+                c.lastResult = "driving too fast (blur)";
+                continue;
+            }
+            if (hiveMoving(c, frameNanos)) {
+                c.goodFrames = 0;
+                c.lastResult = "HIVE moving - not measured";
+                continue;
+            }
             measure(c, cap);
-            c.goodFrames = c.accepted && c.n == 4 ? c.goodFrames + 1 : 0;
-            relocalize(c);
+            c.goodFrames = c.accepted && (c.n == 4 || (c.n >= 2 && c.allLearned)) ? c.goodFrames + 1 : 0;
+            boolean steady = cap[4] <= RELOCALIZE_MAX_SPEED_IN_S && Math.abs(Math.toDegrees(cap[3])) <= RELOCALIZE_MAX_TURN_DEG_S;
+            if (steady) relocalize(c);
         }
+    }
+
+    /**
+     * Follows each visible tag's height; true while the CELL is moving or settled less than
+     * HIVE_SETTLE_S ago (see HIVE_MOTION_IN). A tag unseen for a while starts over (not moving).
+     */
+    private boolean hiveMoving(Cell c, long frameNanos) {
+        boolean movingNow = false;
+        for (int k = 0; k < c.n; k++) {
+            int id = c.ids[k];
+            double h = c.up[k];
+            if (c.hSeen[id] == 0 || (frameNanos - c.hSeen[id]) / 1e9 > HIVE_SETTLE_S) {
+                c.hFast[id] = h;
+                c.hSlow[id] = h;
+            } else {
+                c.hFast[id] += HEIGHT_FAST_ALPHA * (h - c.hFast[id]);
+                c.hSlow[id] += HEIGHT_SLOW_ALPHA * (h - c.hSlow[id]);
+            }
+            c.hSeen[id] = frameNanos;
+            if (Math.abs(c.hFast[id] - c.hSlow[id]) > HIVE_MOTION_IN) movingNow = true;
+        }
+        if (movingNow) c.movingUntilNanos = frameNanos + (long) (HIVE_SETTLE_S * 1e9);
+        c.moving = frameNanos < c.movingUntilNanos;
+        return c.moving;
     }
 
     /**
@@ -793,6 +896,7 @@ public class HiveAligner {
             zx += fx[k] - (learned ? c.offX[id] : 0.0);
             zy += fy[k] - (learned ? c.offY[id] : 0.0);
         }
+        c.allLearned = allLearned;
         zx = zx / c.n + c.sideSign * AIM_OFFSET_OUTWARD_IN;
         zy = zy / c.n + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN;
 
@@ -859,7 +963,7 @@ public class HiveAligner {
         c.rejects = 0;
     }
 
-    /** SDK ftcPose (x right, y out, z up) to robot frame (x forward, y left, z up) through the mount. */
+    /** SDK ftcPose (x right, y out, z up) to robot frame {forward, left, up} through the mount (up: camera height not added). */
     private static double[] cameraToRobot(double xRight, double yOut, double zUp) {
         double f = yOut, l = -xRight, u = zUp;
         double roll = Math.toRadians(TurretConstants.CAMERA_MOUNT_ROLL_DEG);
@@ -870,7 +974,8 @@ public class HiveAligner {
         double yaw = Math.toRadians(TurretConstants.CAMERA_MOUNT_YAW_DEG);
         double f3 = f2 * Math.cos(yaw) - l1 * Math.sin(yaw);
         double l3 = f2 * Math.sin(yaw) + l1 * Math.cos(yaw);
-        return new double[]{f3 + TurretConstants.CAMERA_OFFSET_X_IN, l3 + TurretConstants.CAMERA_OFFSET_Y_IN};
+        double u2 = f * Math.sin(pitch) + u1 * Math.cos(pitch);
+        return new double[]{f3 + TurretConstants.CAMERA_OFFSET_X_IN, l3 + TurretConstants.CAMERA_OFFSET_Y_IN, u2};
     }
 
     private static void debounce(Cell cell, CellState seen) {
@@ -893,20 +998,21 @@ public class HiveAligner {
 
     // ---- pose history ------------------------------------------------------------------------
 
-    private void pushPose(long t, double x, double y, double h, double w) {
+    private void pushPose(long t, double x, double y, double h, double w, double v) {
         histHead = (histHead + 1) % HISTORY;
         histT[histHead] = t;
         histX[histHead] = x;
         histY[histHead] = y;
         histH[histHead] = h;
         histW[histHead] = w;
+        histV[histHead] = v;
         if (histCount < HISTORY) histCount++;
     }
 
     private double[] lookupPose(long t) {
         if (histCount == 0) return null;
         int newer = histHead;
-        if (t >= histT[newer]) return new double[]{histX[newer], histY[newer], histH[newer], histW[newer]};
+        if (t >= histT[newer]) return new double[]{histX[newer], histY[newer], histH[newer], histW[newer], histV[newer]};
         for (int i = 1; i < histCount; i++) {
             int older = (histHead - i + HISTORY) % HISTORY;
             if (histT[older] <= t) {
@@ -915,7 +1021,8 @@ public class HiveAligner {
                         histX[older] + a * (histX[newer] - histX[older]),
                         histY[older] + a * (histY[newer] - histY[older]),
                         histH[older] + a * wrap(histH[newer] - histH[older]),
-                        histW[older] + a * (histW[newer] - histW[older])};
+                        histW[older] + a * (histW[newer] - histW[older]),
+                        histV[older] + a * (histV[newer] - histV[older])};
             }
             newer = older;
         }
@@ -1098,6 +1205,15 @@ public class HiveAligner {
         return distanceFromSurvey() ? c.surveyY + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN : c.ey;
     }
 
+    /** Where the AIM goes for CELL c: the surveyed point (AIM_FROM_SURVEYED with a field pose) or the camera estimate. */
+    private double aimSrcX(Cell c) {
+        return AIM_FROM_SURVEYED && fieldReferenced ? c.surveyX + c.sideSign * AIM_OFFSET_OUTWARD_IN : c.ex;
+    }
+
+    private double aimSrcY(Cell c) {
+        return AIM_FROM_SURVEYED && fieldReferenced ? c.surveyY + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN : c.ey;
+    }
+
     private boolean distKnown(Cell c) {
         return distanceFromSurvey() || c.hasEstimate;
     }
@@ -1121,8 +1237,9 @@ public class HiveAligner {
             t.addData("AIM", "SEARCHING - no %s CELL seen yet", red ? "RED" : "BLUE");
         }
         if (!lastEvent.isEmpty()) t.addData("   last", lastEvent);
-        t.addData("   aiming", "%s shooter, %s", launcher, sideTargeting() ? "CELL on the robot's half"
-                : fieldReferenced ? "up / nearest CELL" : "up / nearest CELL (no field pose)");
+        t.addData("   aiming", "%s shooter, %s, at the %s", launcher, sideTargeting() ? "CELL on the robot's half"
+                : fieldReferenced ? "up / nearest CELL" : "up / nearest CELL (no field pose)",
+                AIM_FROM_SURVEYED && fieldReferenced ? "surveyed CELL from odometry" : "camera CELL estimate");
         t.addData("   pose fix", RELOCALIZE_ENABLED ? (poseIsGuess ? "waiting for the first CELL sighting (start pose is a guess) - last: "
                 : "last: ") + lastFix : "off");
         t.addData("   aim loop", "%.0f ms  (gain %.1f, braking %.1f%s)", loopS * 1000.0, kpUsed, decelUsed,
@@ -1131,7 +1248,7 @@ public class HiveAligner {
                 : String.format("%.0f ms ago", (System.nanoTime() - lastFrameNanos) / 1e6));
         for (int i = 0; i < 2; i++) {
             Cell c = cells[i];
-            t.addData("   " + c.label, "%s  %s  %s", effectiveState(c, cells[1 - i]),
+            t.addData("   " + c.label, "%s%s  %s  %s", effectiveState(c, cells[1 - i]), c.moving ? " MOVING" : "",
                     c.hasEstimate ? String.format("(%.1f, %.1f) +/-%.1f", c.ex, c.ey, c.sigmaIn()) : "no estimate",
                     c.lastResult);
         }

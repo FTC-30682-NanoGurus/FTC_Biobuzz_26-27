@@ -15,6 +15,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TurretConstants;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagLibrary;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 
@@ -197,7 +198,9 @@ public class BiobuzzHiveTagTest extends LinearOpMode {
                 cell.uprightCount = cell.invertedCount = 0;
             }
 
-            for (AprilTagDetection det : aprilTag.getDetections()) {
+            for (AprilTagDetection raw : aprilTag.getDetections()) {
+                if (!(raw instanceof AprilTagSingleDetection)) continue;
+                AprilTagSingleDetection det = (AprilTagSingleDetection) raw;
                 // Only our alliance's eight IDs. Anything else - the other alliance's HIVE, stray
                 // tags - is dropped here, before it can touch a single number below.
                 if (det.metadata == null || det.ftcPose == null) continue;

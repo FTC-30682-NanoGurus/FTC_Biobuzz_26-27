@@ -49,7 +49,9 @@ import com.qualcomm.robotcore.eventloop.opmode.Disabled;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.LED;
+
 @TeleOp(name = "Concept: RevLED", group = "Concept")
+@Disabled
 public class ConceptRevLED extends OpMode {
     LED frontLED_red;
     LED frontLED_green;

@@ -6,6 +6,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 
 import java.util.List;
@@ -39,8 +40,8 @@ public class AprilTagLocalization extends LinearOpMode {
             // 3. Get AprilTag detections
             List<AprilTagDetection> detections = aprilTag.getDetections();
 
-            if (detections.size() > 0) {
-                AprilTagDetection tag = detections.get(0);
+            if (detections.size() > 0 && detections.get(0) instanceof AprilTagSingleDetection) {
+                AprilTagSingleDetection tag = (AprilTagSingleDetection) detections.get(0);
 
                 double x = tag.ftcPose.x;     // x-pos relative to camera
                 double y = tag.ftcPose.y;     // y-pos relative to camera

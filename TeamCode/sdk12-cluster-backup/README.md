@@ -1,3 +1,12 @@
+# RESTORED 2026-12-10 - project is now on SDK 12.0.0
+
+TurretVision.java.bak has been copied back into src/ (cluster code live again).
+DecodeCAM and AprilTagLocalization were fixed with AprilTagSingleDetection casts.
+Do NOT restore TurretTuningOpMode.java.bak: it is the old SERVO-turret version; the live file is
+the motor-turret tuner. This folder is kept only for history and can be deleted.
+
+---
+
 # SDK 12 AprilTag cluster code - parked
 
 These `.bak` files are the FULL, WORKING versions of two files, written against the
