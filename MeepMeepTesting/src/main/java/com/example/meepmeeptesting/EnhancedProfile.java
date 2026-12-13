@@ -19,6 +19,7 @@ import com.acmerobotics.roadrunner.Vector2d;
 import java.lang.Math;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.DoubleUnaryOperator;
 
 /**
  * Motor-model motion profile for a mecanum drive (used by {@link MecanumDriveEnhanced}).
@@ -135,10 +136,23 @@ public final class EnhancedProfile {
     }
 
     /**
+     * A {@link PivotChainPath} timed as ONE motion (pivots and paths with no stop between them),
+     * never above the speed caps of the paths it was built from.
+     */
+    public static TimeTrajectory retimeChain(PivotChainPath chain, Model m) {
+        return new TimeTrajectory(chain, new TimeProfile(profile(chain, chain::velCap, m)));
+    }
+
+    /**
      * The motor-model displacement profile along {@code path}, starting and ending at rest, never
      * above {@code envelope}'s velocity (pass null for none).
      */
     public static DisplacementProfile profile(PosePath path, DisplacementProfile envelope, Model m) {
+        return profile(path, envelope == null ? null : (DoubleUnaryOperator) s -> envelopeVel(envelope, s), m);
+    }
+
+    /** {@link #profile(PosePath, DisplacementProfile, Model)} with the speed cap as a function of displacement (null: none). */
+    public static DisplacementProfile profile(PosePath path, DoubleUnaryOperator envelope, Model m) {
         double len = path.length();
         int n = Math.max(2, (int) Math.ceil(len / Math.max(0.05, m.resolution)));
         double ds = len / n;
@@ -160,7 +174,7 @@ public final class EnhancedProfile {
             if (curvature > 1e-6) v = Math.min(v, Math.sqrt(m.maxCentripetalAccel / curvature));
             double turnPerIn = Math.abs(p.heading.velocity().value());
             if (turnPerIn > 1e-9) v = Math.min(v, m.maxAngVel / turnPerIn);
-            if (envelope != null) v = Math.min(v, envelopeVel(envelope, s[i]));
+            if (envelope != null) v = Math.min(v, Math.max(0.5, envelope.applyAsDouble(s[i])));
             vMax[i] = v;
         }
         double[][] dj = new double[n + 1][4];

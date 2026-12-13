@@ -278,7 +278,7 @@ public class Biobuzz_2_Tip_TurretAuto extends NGAutoOpMode {
             telemetry.addData("Alliance check", hive.ownTagsSeen(2.0) ? "OK - our HIVE tags in view"
                     : hive.otherAllianceTagsSeen(2.0) ? "CHECK ALLIANCE - only the other alliance's tags seen" : "our HIVE tags not seen yet");
             telemetry.addData("Turret", "%.1f deg - must face FORWARD at INIT (zeroed there)", turret.getAngleDeg());
-            if (maxShotTurret > Turret.maxAngleDeg() - 3.0) {
+            if (Turret.maxAngleDeg() < 180.0 && maxShotTurret > Turret.maxAngleDeg() - 3.0) {
                 telemetry.addLine(String.format("TURRET TRAVEL TOO SMALL: shots need %.0f deg, TURRET_LIMIT_DEG is %.0f", maxShotTurret, Turret.maxAngleDeg()));
             }
             telemetry.addLine("Paths Built - Ready To Start");

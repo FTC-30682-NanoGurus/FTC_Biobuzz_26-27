@@ -12,6 +12,7 @@ import com.acmerobotics.roadrunner.MecanumKinematics;
 import com.acmerobotics.roadrunner.MinVelConstraint;
 import com.acmerobotics.roadrunner.ParallelAction;
 import com.acmerobotics.roadrunner.Pose2d;
+import com.acmerobotics.roadrunner.PosePath;
 import com.acmerobotics.roadrunner.PoseVelocity2d;
 import com.acmerobotics.roadrunner.ProfileAccelConstraint;
 import com.acmerobotics.roadrunner.ProfileParams;
@@ -109,8 +110,11 @@ public final class MecanumDriveEnhanced {
         public double maxCentripetalAccel = 160;
         /** Turning speed cap, rad/s. */
         public double maxAngVel = 4.5;
-        /** Turn-in-place angular acceleration, rad/s^2. */
-        public double maxAngAccel = 8.0;
+        /**
+         * Turn-in-place angular acceleration, rad/s^2. 12 = maxWheelAccel (140 in/s^2) over the ~11.6 in
+         * track width, so a pivot asks the wheels for no more than a straight launch does.
+         */
+        public double maxAngAccel = 12.0;
         /** Fraction of the loaded battery voltage the plan may use (the rest is headroom for feedback). */
         public double driveVoltageFraction = 0.93;
         /** Braking current budget, fraction of stall current (see EnhancedProfile.Model). */
@@ -126,6 +130,15 @@ public final class MecanumDriveEnhanced {
         public double axialGain = 5.0, lateralGain = 6.5, headingGain = 5.0;
         /** Velocity (damping) gains - 0 in MecanumDrive, which is why its stops rang. */
         public double axialVelGain = 0.15, lateralVelGain = 0.15, headingVelGain = 0.30;
+        /**
+         * Pivot chains ({@link #pivotChain}): a pivot runs in place at full rate, and at most its last
+         * this-many degrees are finished while the robot rolls off down the next path (a tank-style
+         * roll-out: no wheel speed step, so no slow-down at the join). Same for a path into a pivot. DEGREES.
+         */
+        public double pivotBlendDeg = 20.0;
+        /** ...and at most this many inches of the path are rolled while that happens, INCHES (~track width x angle). */
+        public double pivotBlendIn = 4.0;
+
         /** kS fades in linearly up to this commanded wheel speed, in/s (removes the zero-speed step). */
         public double ksBlendWheelVel = 2.0;
 
@@ -295,6 +308,70 @@ public final class MecanumDriveEnhanced {
                 new TrajectoryBuilderParams(1e-6, new ProfileParams(0.25, 0.1, 1e-2)),
                 beginPose, 0.0,
                 turnConstraints(), vel(), accel());
+    }
+
+    /**
+     * Starts a pivot chain at {@code start}: paths built with {@link #actionBuilder} are added in order
+     * with {@link PivotChain#then}, a pivot is implied wherever the heading changes (start pose to a
+     * path, path to path, last path to {@link PivotChain#endHeading}), and the whole chain is followed
+     * as ONE motion timed by the motor-model profile: pivot and drive with no stop between them.
+     */
+    public PivotChain pivotChain(Pose2d start, EndMode end) {
+        return new PivotChain(start, end);
+    }
+
+    public final class PivotChain {
+        private final PivotChainPath.Builder builder;
+        private final EndMode end;
+
+        private PivotChain(Pose2d start, EndMode end) {
+            this.builder = new PivotChainPath.Builder(start, model.trackWidthIn,
+                    Math.toRadians(PARAMS.pivotBlendDeg), PARAMS.pivotBlendIn);
+            this.end = end;
+        }
+
+        /** Appends the (single) path of {@code built}, an action from {@link #actionBuilder}. */
+        public PivotChain then(Action built) {
+            return then(built, null);
+        }
+
+        /** As {@link #then(Action)}, with a speed cap on that path (e.g. a {@link #slowZone}). */
+        public PivotChain then(Action built, VelConstraint cap) {
+            builder.then(onlyPath(built), cap);
+            return this;
+        }
+
+        /** As {@link #then(Action, VelConstraint)}, rolling at most {@code maxBlendIn} inches of this path while its pivots finish. */
+        public PivotChain then(Action built, VelConstraint cap, double maxBlendIn) {
+            builder.then(onlyPath(built), cap, maxBlendIn);
+            return this;
+        }
+
+        /** Ends the chain with a pivot to {@code headingRad}. */
+        public PivotChain endHeading(double headingRad) {
+            builder.endHeading(headingRad);
+            return this;
+        }
+
+        public FollowAction build() {
+            return new FollowAction(EnhancedProfile.retimeChain(builder.build(), model), end);
+        }
+    }
+
+    private static PosePath onlyPath(Action built) {
+        List<Action> flat = new ArrayList<>();
+        flatten(built, flat);
+        PosePath path = null;
+        for (Action a : flat) {
+            if (a instanceof FollowAction) {
+                if (path != null) throw new IllegalArgumentException("pivot chain: the built action holds more than one path");
+                path = ((FollowAction) a).timeTrajectory.path;
+            } else if (a instanceof TurnAction) {
+                throw new IllegalArgumentException("pivot chain: give headings with the chain, not turns in the builder");
+            }
+        }
+        if (path == null) throw new IllegalArgumentException("pivot chain: the built action holds no path");
+        return path;
     }
 
     // =============================================================================================

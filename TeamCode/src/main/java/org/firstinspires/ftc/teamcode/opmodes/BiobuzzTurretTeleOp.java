@@ -27,6 +27,7 @@ import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IntakeCurrentLimiter;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.IntakeJamGuard;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.LaunchVelocityTable;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.MecaTank;
+import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.ShootOnTheMove;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TransferJamGuard;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.Turret;
 import org.firstinspires.ftc.teamcode.Biobuzz_subsystems.TurretConstants;
@@ -49,8 +50,12 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  * robot's half of the field (HiveAligner: odometry pose, CELLS seeded at their surveyed positions,
  * corrected by the camera whenever it sees their tags), compensating for the robot driving and
  * turning. A target outside the turret's travel (+-TurretConstants.TURRET_LIMIT_DEG) parks the
- * turret at the limit; while RT is held the chassis then turns just enough to bring it in range.
+ * turret at the limit; with CHASSIS_ASSIST_ENABLED, while RT is held, the chassis then turns just
+ * enough to bring it in range.
  * gamepad2 BACK switches tracking off (the turret motor then just brakes at power 0).
+ * The travel is a FULL TURN (TURRET_LIMIT_DEG 180, cable limited): Turret.track waits briefly at the
+ * cable limit when the CELL crosses behind the robot (with CHASSIS_ASSIST_ENABLED the chassis turns it back in while RT is held),
+ * otherwise swings round the long way. SOTM_ENABLED = shoot on the move (ShootOnTheMove).
  *
  * <h2>Shooting</h2>
  * RT spins up (if not already spinning), and the gate opens once the wheel is at speed AND the
@@ -264,11 +269,39 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- turret ---------------------------------------------------------------------------------
     /** Turret tracks our CELL. false = the turret motor just brakes at power 0, like BiobuzzShooterTeleOp. Read live. */
-    public static boolean TURRET_TRACKING_ENABLED = false;
+    public static boolean TURRET_TRACKING_ENABLED = true;
     /** Camera on: corrects the CELL positions and the robot pose. false = odometry + surveyed CELLS only. Read at INIT. */
     public static boolean CAMERA_ENABLED = true;
     /** The gate waits for the turret to be ON TARGET (TurretConstants.AIM_READY_TOLERANCE_DEG). */
-    public static boolean GATE_WAITS_FOR_TURRET = false;
+    public static boolean GATE_WAITS_FOR_TURRET = true;
+    /**
+     * CHASSIS ASSIST: while RT is held and the turret target is outside its travel (with the 360 travel
+     * only while it waits at the cable limit) the chassis turns to bring it back in. false = never
+     * (the turret swings round itself). Always off with SOTM_ENABLED. Read live.
+     */
+    public static boolean CHASSIS_ASSIST_ENABLED = false;
+
+    // ---- SHOOT ON THE MOVE ------------------------------------------------------------------------
+    /**
+     * SHOOT ON THE MOVE (SOTM): shoot accurately while driving and turning at any speed. The turret
+     * (tracking switches on by itself with this) aims at a VIRTUAL target that cancels the velocity
+     * the POLLEN inherits from the moving shooter (iterated time of flight, latency prediction,
+     * omega x r - see Biobuzz_subsystems/ShootOnTheMove, which holds every number), and the flywheel
+     * speed comes from the velocity table at the VIRTUAL distance. While RT is held the robot drives
+     * normally (no wheel lock, no chassis assist); the gate opens - and with SOTM_PAUSE_FEED_WHEN_INVALID
+     * the transfer only feeds - while the shot solution is valid and the turret is within its
+     * distance-scaled tolerance. NEEDS: ShootOnTheMove.TOF_TABLE measured and the velocity table tuned.
+     * Ignored while AUTO_ALIGN_ENABLED or gamepad2 BACK has tracking off. Read live.
+     */
+    public static boolean SOTM_ENABLED = false;
+    /** SOTM uses the velocity table even with USE_VELOCITY_TABLE false (range compensation needs it). */
+    public static boolean SOTM_FORCES_VELOCITY_TABLE = true;
+    /** SOTM: the flywheel target keeps following the virtual distance during a volley (not one speed per volley). */
+    public static boolean SOTM_FLYWHEEL_FOLLOWS_WHILE_FEEDING = true;
+    /** SOTM: the transfer pauses mid-volley while the solution is invalid or the turret is off target. */
+    public static boolean SOTM_PAUSE_FEED_WHEN_INVALID = true;
+    /** SOTM: once feeding, the aim tolerance is widened by this factor (no chopping on the edge). */
+    public static double SOTM_FEEDING_TOLERANCE_SCALE = 1.5;
 
     // ---- chassis auto-align (as BiobuzzPollenTeleOp) ---------------------------------------------
     /**
@@ -332,6 +365,11 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private Turret turret;
     private HiveAligner aligner;
     private final LaunchVelocityTable velocityTable = new LaunchVelocityTable();
+    private final ShootOnTheMove sotm = new ShootOnTheMove();
+    /** This loop's SOTM solution (null = SOTM not active or no CELL known). */
+    private ShootOnTheMove.Solution sotmSol = null;
+    /** SOTM is aiming the turret this loop. */
+    private boolean sotmActive = false;
     private Shooter pollen;
     private FlowerRamp flowerRamp;
     private final PollenCounter counter = new PollenCounter();
@@ -824,7 +862,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     // Turret aim - every loop
     // =============================================================================================
     private void updateTurret(Pose2d pose, PoseVelocity2d velRobot, boolean shooting, boolean feeding, double dt) {
-        boolean tracking = TURRET_TRACKING_ENABLED && !trackingOffByDriver && aligner != null;
+        boolean tracking = (TURRET_TRACKING_ENABLED || SOTM_ENABLED) && !trackingOffByDriver && aligner != null;
+        sotmActive = false;
+        sotmSol = null;
         aimWantDeg = Double.NaN;
         aimExcessDeg = 0.0;
         hiveDistanceIn = Double.NaN;
@@ -866,26 +906,52 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             aimNote = "no CELL known yet - holding";
             return;
         }
-        double h = pose.heading.toDouble(), c = Math.cos(h), s = Math.sin(h);
-        double vx = 0, vy = 0;
-        if (velRobot != null) {
-            vx = c * velRobot.linearVel.x - s * velRobot.linearVel.y;
-            vy = s * velRobot.linearVel.x + c * velRobot.linearVel.y;
+        sotmActive = SOTM_ENABLED;
+        double desired, ff;
+        if (sotmActive) {
+            // Shoot on the move: aim at the virtual target, distance = virtual distance (velocity table).
+            sotmSol = sotm.solve(pose, aim[0], aim[1], turret.getAngleDeg(),
+                    velocityTable.minDistance(), velocityTable.maxDistance());
+            desired = sotmSol.turretDeg;
+            ff = sotmSol.ffDegS;
+        } else {
+            double h = pose.heading.toDouble(), c = Math.cos(h), s = Math.sin(h);
+            double vx = 0, vy = 0;
+            if (velRobot != null) {
+                vx = c * velRobot.linearVel.x - s * velRobot.linearVel.y;
+                vy = s * velRobot.linearVel.x + c * velRobot.linearVel.y;
+            }
+            desired = Turret.aimAngleDeg(pose, aim[0], aim[1]);
+            ff = Turret.aimRateDegS(pose, aim[0], aim[1], vx, vy, aligner.yawRate());
         }
-        double ax = aim[0] - vx * TurretConstants.PROJECTILE_FLIGHT_TIME_S;
-        double ay = aim[1] - vy * TurretConstants.PROJECTILE_FLIGHT_TIME_S;
-        double want = Turret.chooseTargetDeg(Turret.aimAngleDeg(pose, ax, ay), turret.getTargetDeg());
-        double ff = Turret.aimRateDegS(pose, ax, ay, vx, vy, aligner.yawRate());
-        turret.setTarget(want, ff);
+        turret.track(desired, ff);
         turret.update();
+        double want = turret.getTrackChosenDeg();
         aimWantDeg = want;
-        aimExcessDeg = Turret.chassisExcessDeg(want);
-        double[] dp = aligner.turretDistancePoint();
-        hiveDistanceIn = dp == null ? Turret.exitDistanceIn(pose, aim[0], aim[1]) : Turret.exitDistanceIn(pose, dp[0], dp[1]);
+        // SOTM drives freely: no chassis assist (the turret swings round after its short wait instead).
+        aimExcessDeg = sotmActive || !CHASSIS_ASSIST_ENABLED ? 0.0 : Turret.chassisExcessDeg(want);
+        if (sotmActive) {
+            hiveDistanceIn = sotmSol.virtualDistanceIn;
+        } else {
+            double[] dp = aligner.turretDistancePoint();
+            hiveDistanceIn = dp == null ? Turret.exitDistanceIn(pose, aim[0], aim[1]) : Turret.exitDistanceIn(pose, dp[0], dp[1]);
+        }
         distanceCell = aligner.turretCellLabel();
-        aimNote = String.format("%s  want %.1f deg%s", aligner.turretCellLabel(), want,
-                turret.wasLastCommandClamped() ? (shooting ? "  OUT OF TRAVEL - chassis turning" : "  OUT OF TRAVEL (RT turns the chassis)")
-                        : turret.onTarget() ? "  ON TARGET" : "  aiming");
+        String wrap = turret.wrapNote();
+        aimNote = String.format("%s  want %.1f deg%s%s", aligner.turretCellLabel(), want,
+                turret.wasLastCommandClamped() ? (sotmActive || !CHASSIS_ASSIST_ENABLED ? "  AT THE CABLE LIMIT" : shooting ? "  OUT OF TRAVEL - chassis turning" : "  OUT OF TRAVEL (RT turns the chassis)")
+                        : (sotmActive ? turret.onTargetWithin(sotmSol.toleranceDeg) : turret.onTarget()) ? "  ON TARGET" : "  aiming",
+                wrap.isEmpty() ? "" : "  (" + wrap + ")");
+    }
+
+    /**
+     * SOTM: the shot solution is valid and the turret is within its distance-scaled tolerance
+     * (widened by SOTM_FEEDING_TOLERANCE_SCALE once feeding). No CELL known = no aim to wait for.
+     */
+    private boolean sotmAimOk(boolean feeding) {
+        if (sotmSol == null) return true;
+        double tol = sotmSol.toleranceDeg * (feeding ? Math.max(1.0, SOTM_FEEDING_TOLERANCE_SCALE) : 1.0);
+        return sotmSol.valid && turret.onTargetWithin(tol);
     }
 
     /** HiveAligner's shot geometry for a turret held at 0, from TurretConstants. */
@@ -907,6 +973,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             return !aligner.hasTarget() || aligner.onTarget();
         }
         if (AUTO_ALIGN_ENABLED) return true;
+        if (sotmActive) return sotmAimOk(false);
         if (!GATE_WAITS_FOR_TURRET) return true;
         boolean tracking = TURRET_TRACKING_ENABLED && !trackingOffByDriver && aligner != null;
         if (!tracking || Double.isNaN(aimWantDeg)) return true;
@@ -1038,6 +1105,15 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         out.put("fw metering paused", pollen.meterPaused ? 1 : 0);
         out.put("transfer power", transferPower);
         if (!Double.isNaN(hiveDistanceIn)) out.put("hive distance in", hiveDistanceIn);
+        if (sotmActive && sotmSol != null) {
+            out.put("sotm valid", sotmSol.valid ? 1 : 0);
+            out.put("sotm lead in", sotmSol.leadIn);
+            out.put("sotm tof s", sotmSol.tofS);
+            out.put("sotm speed in s", sotmSol.speedInS);
+            out.put("sotm turret want deg", sotmSol.turretDeg);
+            out.put("turret angle deg", turret.getAngleDeg());
+            out.put("turret aim error deg", turret.getTargetDeg() - turret.getAngleDeg());
+        }
         out.put("loop ms", loopMs);
     }
 
@@ -1085,6 +1161,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             flowerRamp = null;
         }
         turret = new Turret(hardwareMap, telemetry, false);
+        // INIT: the turret motor coasts (never powered before START), so it can be turned by hand to check the angle.
+        turret.setFloat(true);
         aligner = new HiveAligner(hardwareMap, mecaTank, AllianceSelector.red(), CAMERA_ENABLED);
 
         boolean prevY2 = false;
@@ -1106,8 +1184,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                     Math.toDegrees(stored.heading.toDouble()))
                     : "DEFAULT - put the robot in our LOADING ZONE, facing away from our drivers");
             telemetry.addData("Turret zero", turret.keptAutoZero()
-                    ? "kept from the auto (gamepad2 Y re-zeroes - turret must face FORWARD)"
-                    : "set at INIT - turret must face FORWARD (gamepad2 Y re-zeroes)");
+                    ? "kept from the AUTO (turret free to turn by hand now; face it FORWARD + gamepad2 Y to re-zero)"
+                    : "set at INIT - turret must face FORWARD now (turn it by hand, then gamepad2 Y re-zeroes)");
             telemetry.addData("Turret angle", "%.1f deg (travel +-%.0f)", turret.getAngleDeg(), Turret.maxAngleDeg());
             telemetry.addData("Camera", CAMERA_ENABLED ? aligner.cameraState() : "off (odometry + surveyed CELLS)");
             telemetry.addData("Aiming", AUTO_ALIGN_ENABLED ? "CHASSIS AUTO-ALIGN on RT (turret held forward)"
@@ -1134,6 +1212,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             telemetry.update();
             idle();
         }
+        turret.setFloat(false);
         // Breaks seen during INIT are not pollen loaded in the match - start from 0.
         beamCounter.reset();
         if (isStopRequested()) {
@@ -1178,6 +1257,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             mecaTank.updatePoseEstimate();
             Pose2d pose = mecaTank.getPoseEstimate();
             PoseVelocity2d velRobot = mecaTank.getMeasuredRobotVelocity();
+            sotm.updateVelocity(nowNanos, pose, velRobot);
             aligner.setHoldPose(shootHeld);
             aligner.update(nowNanos, pose, velRobot, dt);
             double[] fix = aligner.takePoseCorrection();
@@ -1212,7 +1292,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             prevBack = gamepad1.back;
             prevOptions = gamepad1.options;
 
-            boolean lockOn = WHEEL_LOCK_ENABLED && shootHeld;
+            // SHOOT ON THE MOVE: RT never locks the wheels or turns the chassis - drive as normal.
+            boolean lockOn = WHEEL_LOCK_ENABLED && shootHeld && !sotmActive;
             boolean moveWhileAiming = DRIVE_WHILE_AIMING_ENABLED && lockOn;
             boolean needAssist = shootHeld && Math.abs(aimExcessDeg) > 1e-6;
             alignActive = AUTO_ALIGN_ENABLED && shootHeld && !trackingOffByDriver;
@@ -1273,17 +1354,19 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             prevUp2 = gamepad2.dpad_up;
             prevDown1 = gamepad1.dpad_down;
             prevDown2 = gamepad2.dpad_down;
-            if (USE_VELOCITY_TABLE) {
+            boolean useTable = USE_VELOCITY_TABLE || (sotmActive && SOTM_FORCES_VELOCITY_TABLE);
+            if (useTable) {
                 if (up) velocityTrim += VELOCITY_STEP;
                 if (down) velocityTrim -= VELOCITY_STEP;
-                if (!pollen.gateOpen) {
+                if (!pollen.gateOpen || (sotmActive && SOTM_FLYWHEEL_FOLLOWS_WHILE_FEEDING)) {
                     double base;
                     if (Double.isNaN(hiveDistanceIn)) {
                         base = BiobuzzRobotConstants.pollenFixedShootingVel;
                         velocityNote = "fixed - no HIVE distance (tracking off or no CELL)";
                     } else {
                         base = velocityTable.getVelocity(hiveDistanceIn);
-                        velocityNote = String.format("table %.0f tps at %.1f in", base, hiveDistanceIn);
+                        velocityNote = String.format(sotmActive ? "table %.0f tps at %.1f in (SOTM virtual)" : "table %.0f tps at %.1f in",
+                                base, hiveDistanceIn);
                     }
                     pollen.target = Math.max(0.0, base + velocityTrim);
                 }
@@ -1303,7 +1386,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             pollen.update(flywheelOn || shootHeld, shootHeld, aimOk);
 
             // ---- intake + transfer ---------------------------------------------------------------
-            boolean transferring = pollen.ready && (!moveWhileAiming || !PAUSE_FEED_WHEN_TOO_FAST || slowEnoughToFeed);
+            boolean transferring = pollen.ready && (!moveWhileAiming || !PAUSE_FEED_WHEN_TOO_FAST || slowEnoughToFeed)
+                    && (!sotmActive || !SOTM_PAUSE_FEED_WHEN_INVALID || sotmAimOk(true));
             pollen.drive(transferring);
             if (KP_RECOVERY_ANALYZER && pollen.motor != null) {
                 if (shootHeld && pollen.spinningUp && !volleyAnalyzer.isActive()) {
@@ -1437,6 +1521,14 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 if (!fastGraph) putFlywheelGraph((k, v) -> telemetry.addData(k, v), transferPower, loopMs);
                 telemetry.addLine("--- TURRET ---");
                 telemetry.addData("Aim", aimNote);
+                if (sotmActive && sotmSol != null) {
+                    telemetry.addData("SOTM", "%s  %.0f in/s  lead %.1f in  TOF %.2f s  virtual %.1f in (real %.1f)  tol %.1f deg  it %d",
+                            sotmSol.valid ? "VALID" : "HOLD - " + sotmSol.reason, sotmSol.speedInS, sotmSol.leadIn, sotmSol.tofS,
+                            sotmSol.virtualDistanceIn, sotmSol.realDistanceIn, sotmSol.toleranceDeg, sotmSol.iterations);
+                } else if (SOTM_ENABLED) {
+                    telemetry.addData("SOTM", AUTO_ALIGN_ENABLED ? "off - AUTO_ALIGN_ENABLED wins" : trackingOffByDriver
+                            ? "off - tracking off (gamepad2 BACK)" : "waiting for a CELL");
+                }
                 turret.telemetry();
                 telemetry.addData("HIVE distance (exit)", Double.isNaN(hiveDistanceIn) ? "unknown"
                         : String.format("%.1f in (%.2f ft) to %s", hiveDistanceIn, hiveDistanceIn / 12.0,

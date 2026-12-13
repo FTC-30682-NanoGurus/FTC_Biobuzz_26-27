@@ -10,7 +10,7 @@ import org.firstinspires.ftc.robotcore.external.Telemetry;
 
 /**
  * The POLLEN turret: one DC motor ({@link TurretConstants#TURRET_MOTOR_NAME}, an AndyMark NeverRest
- * 19.2:1 through a 55T -> 220T stage), its built-in encoder, and a position controller. It also
+ * 19.2:1 through a 64T -> 220T stage, 3.4375:1), its built-in encoder, and a position controller. It also
  * holds the aim GEOMETRY (where the turret has to point to hit a field point), so the teleop and
  * the autos aim with exactly the same maths.
  *
@@ -19,15 +19,17 @@ import org.firstinspires.ftc.robotcore.external.Telemetry;
  * {@link TurretConstants#TURRET_MOUNT_OFFSET_DEG} from robot forward (0 = straight forward).
  * Travel is +-{@link TurretConstants#TURRET_LIMIT_DEG}: that ONE constant is the travel limit for
  * every opmode (teleop, every auto, the tuning opmode), read live, so changing it on Dashboard
- * changes them all.
+ * changes them all. 180 = a full 360 turn, cable limited (no slip ring): {@link #track} handles the
+ * back of the robot, where the turret has to swing round the long way.
  *
  * <h2>Zero</h2>
  * The motor encoder only counts relative to where it was reset, so the turret must face its zero
  * (straight forward) when it is reset:
  * <ul>
  *   <li>Every AUTO resets it at INIT ({@code rezero = true}) - line the turret up forward first.</li>
- *   <li>TeleOp KEEPS the auto's zero if an auto ran since the Robot Controller app started (the
- *       hub keeps counting between opmodes), otherwise resets at INIT - line it up forward first.</li>
+ *   <li>TeleOp KEEPS the zero only if the last opmode that zeroed it was an AUTO (the hub keeps
+ *       counting between opmodes); after the tuning opmode or anything else, or with no auto since the
+ *       Robot Controller app started, it resets at INIT - line it up forward first.</li>
  * </ul>
  *
  * <h2>Control</h2>
@@ -41,6 +43,8 @@ public class Turret {
 
     /** An opmode reset the encoder since the Robot Controller app started (see "Zero" above). */
     private static boolean zeroedThisSession = false;
+    /** That zero was set by an AUTO (Intake2_0 marks it) - the only zero the teleop keeps. */
+    private static boolean zeroFromAuto = false;
 
     private final Telemetry telemetry;
     private DcMotorEx motor;
@@ -54,10 +58,15 @@ public class Turret {
     private boolean manual = false;
     private double manualPower = 0.0;
     private boolean keptZero = false;
+    private int rawTicks = 0;
+    private boolean runawayTripped = false, runawayWatching = false;
+    private double runawayStartErr = 0.0;
+    /** Settle hysteresis state (see update). */
+    private boolean settled = false;
 
     /**
      * @param rezero true = reset the encoder here (the turret must be facing its zero). false = keep
-     *               the zero an earlier opmode set this session, or reset if there was none.
+     *               the zero an AUTO set earlier this session (see markAutoZero), else reset here.
      */
     public Turret(HardwareMap hardwareMap, Telemetry telemetry, boolean rezero) {
         this.telemetry = telemetry;
@@ -66,9 +75,10 @@ public class Turret {
             motor.setDirection(TurretConstants.TURRET_MOTOR_REVERSED
                     ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
             motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-            if (rezero || !zeroedThisSession) {
+            if (rezero || !zeroedThisSession || !zeroFromAuto) {
                 motor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
                 zeroedThisSession = true;
+                zeroFromAuto = false;
             } else {
                 keptZero = true;
             }
@@ -82,7 +92,15 @@ public class Turret {
         }
     }
 
-    /** Old constructor shape: keeps the session zero (teleop behaviour). */
+    /**
+     * Marks the zero just set as an AUTO's (Intake2_0 calls this). The teleop keeps only such a zero;
+     * after any other opmode (tuning, tests) it zeroes again at INIT.
+     */
+    public static void markAutoZero() {
+        zeroFromAuto = zeroedThisSession;
+    }
+
+    /** Old constructor shape: keeps an auto's zero, else zeroes here (teleop behaviour). */
     public Turret(HardwareMap hardwareMap, Telemetry telemetry) {
         this(hardwareMap, telemetry, false);
     }
@@ -159,32 +177,80 @@ public class Turret {
     /** Reads the encoder only, never powers the motor (INIT: nothing may move before START). */
     public void refresh() {
         if (motor == null) return;
-        double tpd = ticksPerDeg();
-        angleDeg = motor.getCurrentPosition() / tpd;
+        readEncoder();
+    }
+
+    private void readEncoder() {
+        // The SDK's REVERSE direction negates the encoder too: undo that, so TURRET_MOTOR_REVERSED flips
+        // only the motor and TURRET_ENCODER_REVERSED only the encoder (two independent checks).
+        boolean flip = TurretConstants.TURRET_ENCODER_REVERSED ^ TurretConstants.TURRET_MOTOR_REVERSED;
+        double tpd = ticksPerDeg() * (flip ? -1.0 : 1.0);
+        rawTicks = motor.getCurrentPosition();
+        angleDeg = rawTicks / tpd;
         velocityDegS = motor.getVelocity() / tpd;
+    }
+
+    /** Raw encoder count (as of the last refresh/update), for the hand-turn check. */
+    public int getRawTicks() {
+        return rawTicks;
+    }
+
+    /** true = the motor coasts at power 0 (turn it by hand in INIT); false = BRAKE (normal). */
+    public void setFloat(boolean coast) {
+        if (motor != null) motor.setZeroPowerBehavior(coast ? DcMotor.ZeroPowerBehavior.FLOAT : DcMotor.ZeroPowerBehavior.BRAKE);
+    }
+
+    /** The runaway guard stopped the turret (see update); cleared by rezero() or clearRunaway(). */
+    public boolean isRunawayTripped() {
+        return runawayTripped;
+    }
+
+    public void clearRunaway() {
+        runawayTripped = false;
+        runawayWatching = false;
     }
 
     /** Reads the encoder and writes the motor power. Once per loop. */
     public void update() {
         if (motor == null) return;
-        double tpd = ticksPerDeg();
-        angleDeg = motor.getCurrentPosition() / tpd;
-        velocityDegS = motor.getVelocity() / tpd;
+        readEncoder();
 
         double power;
-        if (manual) {
+        if (runawayTripped) {
+            power = 0.0;
+        } else if (manual) {
             power = manualPower;
         } else {
             double err = targetDeg - angleDeg;
             double mag = Math.abs(err);
-            double vFb = mag < TurretConstants.TURRET_DEADBAND_DEG ? 0.0
-                    : Math.min(TurretConstants.TURRET_MAX_VEL_DEG_S,
-                    Math.min(Math.sqrt(2.0 * TurretConstants.TURRET_DECEL_DEG_S2 * mag),
-                            TurretConstants.TURRET_POS_KP * mag));
-            double vCmd = ffDegS + Math.copySign(vFb, err);
-            power = TurretConstants.TURRET_KV * vCmd
-                    + TurretConstants.TURRET_KVEL * (vCmd - velocityDegS);
-            if (Math.abs(vCmd) > 1e-6) power += Math.copySign(TurretConstants.TURRET_KS, vCmd);
+            // SETTLE HYSTERESIS (anti-buzz): a still target, once reached (inside TURRET_DEADBAND_DEG), is
+            // left alone - motor braked at 0 - until the error grows past TURRET_HOLD_REENGAGE_DEG. Without
+            // it the friction kick fires the moment the error leaves the deadband and the gear backlash
+            // turns that into a fast buzz around the target.
+            boolean stillTarget = Math.abs(ffDegS) < TurretConstants.TURRET_HOLD_STILL_RATE_DEG_S;
+            if (!stillTarget) settled = false;
+            else if (mag < TurretConstants.TURRET_DEADBAND_DEG) settled = true;
+            else if (mag > Math.max(TurretConstants.TURRET_DEADBAND_DEG, TurretConstants.TURRET_HOLD_REENGAGE_DEG)) settled = false;
+            if (settled) {
+                power = 0.0;
+            } else {
+                double vFb = mag < TurretConstants.TURRET_DEADBAND_DEG ? 0.0
+                        : Math.min(TurretConstants.TURRET_MAX_VEL_DEG_S,
+                        Math.min(Math.sqrt(2.0 * TurretConstants.TURRET_DECEL_DEG_S2 * mag),
+                                TurretConstants.TURRET_POS_KP * mag));
+                double vCmd = ffDegS + Math.copySign(vFb, err);
+                power = TurretConstants.TURRET_KV * vCmd
+                        + TurretConstants.TURRET_KVEL * (vCmd - velocityDegS);
+                if (Math.abs(vCmd) > 1e-6) {
+                    // KS TAPER (anti-buzz): near a still target the friction kick shrinks with the error, so a
+                    // small correction creeps in instead of being kicked past the target.
+                    double ks = TurretConstants.TURRET_KS;
+                    if (stillTarget && TurretConstants.TURRET_KS_TAPER_DEG > 1e-6) {
+                        ks *= Math.min(1.0, Math.max(TurretConstants.TURRET_KS_TAPER_MIN, mag / TurretConstants.TURRET_KS_TAPER_DEG));
+                    }
+                    power += Math.copySign(ks, vCmd);
+                }
+            }
         }
         double max = TurretConstants.TURRET_MAX_POWER;
         power = Math.max(-max, Math.min(max, power));
@@ -192,6 +258,26 @@ public class Turret {
         double over = TurretConstants.TURRET_LIMIT_OVERSHOOT_DEG;
         if (angleDeg >= maxAngleDeg() + (manual ? 0.0 : over) && power > 0) power = 0.0;
         if (angleDeg <= minAngleDeg() - (manual ? 0.0 : over) && power < 0) power = 0.0;
+
+        // RUNAWAY GUARD: power pushes toward the target but the turret keeps moving AWAY and the error
+        // has grown TURRET_RUNAWAY_DEG since - the encoder reads the opposite way to the motor (or belongs
+        // to another motor). Cut the power and latch, instead of driving into the cable / hard stop.
+        if (!manual && !runawayTripped && TurretConstants.TURRET_RUNAWAY_GUARD) {
+            double err = targetDeg - angleDeg;
+            boolean pushingIn = Math.abs(power) >= 0.05 && Math.signum(power) == Math.signum(err);
+            boolean movingAway = Math.abs(velocityDegS) > 10.0 && Math.signum(velocityDegS) == -Math.signum(err);
+            if (pushingIn && movingAway) {
+                if (!runawayWatching) {
+                    runawayWatching = true;
+                    runawayStartErr = Math.abs(err);
+                } else if (Math.abs(err) - runawayStartErr > TurretConstants.TURRET_RUNAWAY_DEG) {
+                    runawayTripped = true;
+                }
+            } else {
+                runawayWatching = false;
+            }
+        }
+        if (runawayTripped) power = 0.0;
 
         if (Double.isNaN(lastPower) || Math.abs(power - lastPower) > 0.004 || (power == 0.0 && lastPower != 0.0)) {
             motor.setPower(power);
@@ -221,6 +307,11 @@ public class Turret {
 
     public double getVelocityDegS() {
         return velocityDegS;
+    }
+
+    /** Power written to the motor last, -1..1 (0 before the first write). */
+    public double getLastPower() {
+        return Double.isNaN(lastPower) ? 0.0 : lastPower;
     }
 
     public double getTargetDeg() {
@@ -272,9 +363,11 @@ public class Turret {
         motor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         zeroedThisSession = true;
+        zeroFromAuto = false;
         keptZero = false;
         angleDeg = 0.0;
         lastPower = Double.NaN;
+        clearRunaway();
     }
 
     public void telemetry() {
@@ -282,6 +375,10 @@ public class Turret {
         if (motor == null) {
             telemetry.addData("Turret", "MISSING - " + hardwareFault);
             return;
+        }
+        if (runawayTripped) {
+            telemetry.addLine("TURRET STOPPED - RUNAWAY: it moved AWAY from its target while pushed toward it. "
+                    + "Encoder reads opposite to the motor (flip TurretConstants.TURRET_ENCODER_REVERSED) or is on another port.");
         }
         telemetry.addData("Turret", "%.1f deg (target %.1f%s)  %.0f deg/s  power %.2f%s",
                 angleDeg, targetDeg, lastCommandClamped ? ", AT LIMIT" : "", velocityDegS,
@@ -334,35 +431,127 @@ public class Turret {
     }
 
     /**
-     * The equivalent of {@code desiredDeg} (+-360) nearest {@code currentDeg}, so a target moving
-     * across the back of the robot (+180 / -180) does not swing the turret the long way round.
+     * The equivalent of {@code desiredDeg} (+-360, +-720) nearest {@code currentDeg}, ignoring the
+     * travel limits.
      */
     public static double unwrapNear(double desiredDeg, double currentDeg) {
         double best = desiredDeg;
-        for (double k = -360.0; k <= 360.0; k += 360.0) {
+        for (double k = -720.0; k <= 720.0; k += 360.0) {
             if (Math.abs(desiredDeg + k - currentDeg) < Math.abs(best - currentDeg)) best = desiredDeg + k;
         }
         return best;
     }
 
     /**
-     * The turret target to use for an aim angle: {@code desiredDeg} itself, or its +-360 twin when
-     * the target has only just crossed behind the robot (within TURRET_UNWRAP_HYST_DEG past the
-     * limit), so the turret waits at the limit instead of swinging the long way round on every
-     * small move across the back. Clamp the result with setTarget.
+     * The equivalent of {@code desiredDeg} (+-360, +-720) INSIDE the travel limits nearest
+     * {@code currentDeg}, or NaN if no equivalent fits (only possible with TURRET_LIMIT_DEG < 180).
      */
-    public static double chooseTargetDeg(double desiredDeg, double currentDeg) {
-        double u = unwrapNear(desiredDeg, currentDeg);
-        if (u != desiredDeg && Math.abs(u) <= maxAngleDeg() + TurretConstants.TURRET_UNWRAP_HYST_DEG) return u;
-        return desiredDeg;
+    public static double reachableNear(double desiredDeg, double currentDeg) {
+        double d = normalizeDeg(desiredDeg), best = Double.NaN;
+        for (double k = -720.0; k <= 720.0; k += 360.0) {
+            double c = d + k;
+            if (c < minAngleDeg() - 1e-9 || c > maxAngleDeg() + 1e-9) continue;
+            if (Double.isNaN(best) || Math.abs(c - currentDeg) < Math.abs(best - currentDeg)) best = c;
+        }
+        return best;
     }
 
-    /** Degrees the chassis has to turn (CCW +) so {@code desiredDeg} fits inside the travel minus a margin. */
-    public static double chassisExcessDeg(double desiredDeg) {
+    /** The turret can point in this direction (some equivalent of it is inside the travel). */
+    public static boolean canReach(double desiredDeg) {
+        return !Double.isNaN(reachableNear(desiredDeg, 0.0));
+    }
+
+    // ---- 360 (cable-limited) tracking -----------------------------------------------------------
+
+    private boolean wrapWaiting = false;
+    private long wrapWaitStartNs = 0L;
+    private String wrapNote = "";
+    private double trackChosenDeg = 0.0;
+
+    /**
+     * Track an aim direction with the FULL travel (TURRET_LIMIT_DEG 180 = one whole turn, cable
+     * limited, no slip ring). Every direction is reachable, but at the back of the robot (+180 /
+     * -180) the cable forces a choice: keep going a little past the limit (impossible) or swing the
+     * long way round. This picks, every loop:
+     * <ul>
+     *   <li>the equivalent of {@code desiredDeg} inside the travel nearest the current target
+     *       (with a travel over 180 each way, the overlap is used without swinging);</li>
+     *   <li>while the aim has only just crossed behind the robot (at most TURRET_UNWRAP_HYST_DEG past
+     *       the limit) AND is still moving (|ffDegS| >= TURRET_WRAP_WAIT_MIN_RATE_DEG_S) the turret
+     *       WAITS at the limit, for at most TURRET_WRAP_WAIT_MAX_S, because a target wobbling across
+     *       the back must not swing it 360 back and forth; the chassis assist (teleop) can turn the
+     *       robot to bring it back in;</li>
+     *   <li>otherwise (aim still, too far past, or waited long enough) it SWINGS the long way at
+     *       once - so a stationary shot near +-180 is never left clamped off target.</li>
+     * </ul>
+     * Call instead of setTarget, then update().
+     */
+    public void track(double desiredDeg, double ffDegS) {
+        double ref = manual ? angleDeg : targetDeg;
+        double reach = reachableNear(desiredDeg, ref);
+        double twin = unwrapNear(normalizeDeg(desiredDeg), ref);
+        double chosen;
+        if (Double.isNaN(reach)) {
+            chosen = twin;   // dead zone (travel < 180 each way): clamped at the limit, chassis assist
+            wrapWaiting = false;
+            wrapNote = "dead zone";
+        } else if (Math.abs(twin - reach) < 1e-6) {
+            chosen = reach;
+            wrapWaiting = false;
+            wrapNote = "";
+        } else {
+            double past = Math.max(twin - maxAngleDeg(), minAngleDeg() - twin);
+            long now = System.nanoTime();
+            if (!wrapWaiting) wrapWaitStartNs = now;
+            boolean wait = past <= TurretConstants.TURRET_UNWRAP_HYST_DEG
+                    && Math.abs(ffDegS) >= TurretConstants.TURRET_WRAP_WAIT_MIN_RATE_DEG_S
+                    && (now - wrapWaitStartNs) / 1e9 <= TurretConstants.TURRET_WRAP_WAIT_MAX_S;
+            if (wait) {
+                chosen = twin;
+                wrapWaiting = true;
+                wrapNote = String.format("waiting at the cable limit (%.0f deg past)", past);
+            } else {
+                chosen = reach;
+                wrapWaiting = false;
+                wrapNote = "swinging round";
+            }
+        }
+        trackChosenDeg = chosen;
+        setTarget(chosen, ffDegS);
+    }
+
+    /** track()'s last choice BEFORE clamping (beyond the limit while waiting there), DEGREES. */
+    public double getTrackChosenDeg() {
+        return trackChosenDeg;
+    }
+
+    /** The turret is waiting at the cable limit for a target just behind the robot (see track). */
+    public boolean isWrapWaiting() {
+        return wrapWaiting;
+    }
+
+    /** What track() decided at the back of the robot, for telemetry ("" = nothing special). */
+    public String wrapNote() {
+        return wrapNote;
+    }
+
+    /** Within {@code tolDeg} of the target and turning within the on-target rate of the target's own rate. */
+    public boolean onTargetWithin(double tolDeg) {
+        return motor != null && !manual && !lastCommandClamped
+                && Math.abs(targetDeg - angleDeg) <= tolDeg
+                && Math.abs(velocityDegS - ffDegS) <= TurretConstants.TURRET_ON_TARGET_MAX_RATE_DEG_S;
+    }
+
+    /**
+     * Degrees the chassis has to turn (CCW +) to bring a turret target that is OUTSIDE the travel
+     * back inside it by TURRET_CHASSIS_ASSIST_MARGIN_DEG; 0 for any target inside the travel. With the
+     * 360 travel that only happens while track() waits at the cable limit (or in a dead zone with a
+     * smaller TURRET_LIMIT_DEG), so the chassis turn replaces the long swing round.
+     */
+    public static double chassisExcessDeg(double targetDeg) {
         double m = TurretConstants.TURRET_CHASSIS_ASSIST_MARGIN_DEG;
-        double hi = maxAngleDeg() - m, lo = minAngleDeg() + m;
-        if (desiredDeg > hi) return desiredDeg - hi;
-        if (desiredDeg < lo) return desiredDeg - lo;
+        if (targetDeg > maxAngleDeg()) return targetDeg - (maxAngleDeg() - m);
+        if (targetDeg < minAngleDeg()) return targetDeg - (minAngleDeg() + m);
         return 0.0;
     }
 }

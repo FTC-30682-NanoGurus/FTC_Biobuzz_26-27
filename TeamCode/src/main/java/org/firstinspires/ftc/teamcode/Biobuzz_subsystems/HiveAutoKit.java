@@ -241,8 +241,7 @@ public class HiveAutoKit {
                 last = pose;
                 lastNanos = now;
                 Vector2d o = opening(side.get());
-                double want = Turret.chooseTargetDeg(Turret.aimAngleDeg(pose, o.x, o.y), turret.getTargetDeg());
-                turret.setTarget(want, Turret.aimRateDegS(pose, o.x, o.y, vx, vy, w));
+                turret.track(Turret.aimAngleDeg(pose, o.x, o.y), Turret.aimRateDegS(pose, o.x, o.y, vx, vy, w));
                 turret.update();
                 return true;
             }

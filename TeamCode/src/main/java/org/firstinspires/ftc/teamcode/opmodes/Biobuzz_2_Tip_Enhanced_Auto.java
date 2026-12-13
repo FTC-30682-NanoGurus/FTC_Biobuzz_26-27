@@ -11,6 +11,7 @@ import com.acmerobotics.roadrunner.Pose2d;
 import com.acmerobotics.roadrunner.ProfileAccelConstraint;
 import com.acmerobotics.roadrunner.SequentialAction;
 import com.acmerobotics.roadrunner.SleepAction;
+import com.acmerobotics.roadrunner.TrajectoryActionBuilder;
 import com.acmerobotics.roadrunner.Vector2d;
 import com.acmerobotics.roadrunner.VelConstraint;
 import com.acmerobotics.roadrunner.ftc.Actions;
@@ -32,7 +33,11 @@ import java.util.function.DoubleSupplier;
 @Config
 @Autonomous(preselectTeleOp = BiobuzzTurretTeleOp.OPMODE_NAME)
 public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
-    public static double WALL_SET_DWELL_S = 0.40;
+    public static double START_Y = -36;
+    public static double INTAKE_ANGLE_DEG = 10;
+    public static double SHAKE_STRAFE_IN = 2.5;
+    public static double SHAKE_IN = 3.0;
+    public static int SHAKE_MOVES = 3;
     public static double GARDEN_INTAKE_VEL = 8;
     public static double GARDEN_ROLLERS_Y = -40;
     public static double FLOWER_RAMP_LEAD_S = 0.0;
@@ -41,7 +46,7 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
     public static double FLOWER_TWO_APPROACH_IN = 10.0;
     public static double CONVERGE_ALLOWANCE_S = 0.3;
     public static double BUDGET_SLACK_S = 0.1;
-    public static double preLoadVel = 770;
+    public static double preLoadVel = 780;
     public static double flowerOneStagingVel = 730;
     public static double flowerOneVel = 750;
     public static double flowerTwoVel = 760;
@@ -52,18 +57,23 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
 
     @Override
     public void runOpMode() throws InterruptedException {
-        Pose2d beginPose = new Pose2d(63.0, -14, Math.toRadians(280));
+        Pose2d beginPose = new Pose2d(72 - BiobuzzRobotConstants.robotWidthIn / 2, START_Y, Math.toRadians(270));
         initAuto(beginPose);
         fast = new MecanumDriveEnhanced(drive);
         turret = intake2_0.turret;
 
-        Pose2d gardenEnd = new Pose2d(63, -65, Math.toRadians(285));
+        double intakeHeading = 270 + INTAKE_ANGLE_DEG;
+        Pose2d gardenEnd = new Pose2d(62, -60.8, Math.toRadians(intakeHeading));
+        Vector2d shakeSide = offset(gardenEnd.position, intakeHeading - 90, SHAKE_STRAFE_IN);
+        Vector2d shakeBack = offset(shakeSide, intakeHeading + 180, SHAKE_IN);
         Pose2d flowerOne = new Pose2d(-57, -26.1, Math.toRadians(180));
         Pose2d flowerOneStaging = HiveAutoKit.flowerStaging(flowerOne);
-        Pose2d flowerTwo = new Pose2d(22, -60, Math.toRadians(-90));
+        Vector2d flowerOneOut = new Vector2d(-47, -26.1);
+        Vector2d flowerOneDrift = new Vector2d(-48, -29.5);
+        Pose2d flowerTwo = new Pose2d(22, -57, Math.toRadians(-90));
         Pose2d flowerTwoStaging = approach(flowerTwo, -90, FLOWER_TWO_APPROACH_IN);
-        Pose2d parkPose = new Pose2d(-51, -58, Math.toRadians(0));
-        Pose2d parkPoseBack = new Pose2d(-51, -58, Math.toRadians(180));
+        Vector2d flowerTwoOut = new Vector2d(22, -49);
+        Pose2d parkPose = new Pose2d(-51, -58, Math.toRadians(270));
 
         VelConstraint vel = fast.vel();
         AccelConstraint accel = fast.accel();
@@ -85,18 +95,25 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
         Side[] aim = {Side.RIGHT};
 
         Action startToGarden = fast.actionBuilder(beginPose, EndMode.NONE)
-                .setTangent(Math.toRadians(-108))
-                .splineToSplineHeading(gardenEnd, Math.toRadians(-79), gardenVel, accel)
+                .setTangent(Math.toRadians(264))
+                .splineToSplineHeading(gardenEnd, Math.toRadians(intakeHeading - 6), gardenVel, accel)
                 .build();
 
-        Action gardenToStaging = fast.actionBuilder(gardenEnd)
-                .setTangent(Math.toRadians(115.4))
-                .splineToSplineHeading(new Pose2d(30.1, -49.3, Math.toRadians(180)), Math.toRadians(165.2), vel, accel)
-                .splineToConstantHeading(new Vector2d(-20.4, -40.1), Math.toRadians(165.0), vel, accel)
-                .splineToConstantHeading(flowerOneStaging.position, Math.toRadians(138.8), vel, accel)
+        int shakeMoves = SHAKE_MOVES | 1;
+        TrajectoryActionBuilder shakeBuilder = fast.actionBuilder(gardenEnd, EndMode.NONE).strafeTo(shakeSide);
+        for (int i = 0; i < shakeMoves; i++) shakeBuilder = shakeBuilder.strafeTo(i % 2 == 0 ? shakeBack : shakeSide);
+        Action shake = shakeBuilder.build();
+
+        Action gardenToStaging = fast.pivotChain(new Pose2d(shakeBack, Math.toRadians(intakeHeading)), EndMode.PRECISE)
+                .then(fast.actionBuilder(new Pose2d(shakeBack, Math.toRadians(166)), EndMode.NONE)
+                        .setTangent(Math.toRadians(166))
+                        .splineTo(new Vector2d(13.2, -46.9), Math.toRadians(166), vel, accel)
+                        .splineTo(flowerOneStaging.position, Math.toRadians(149), vel, accel)
+                        .build())
+                .endHeading(Math.toRadians(180))
                 .build();
 
-        Action wallSet = new SequentialAction(startToGarden, new SleepAction(WALL_SET_DWELL_S), gardenToStaging);
+        Action wallSet = new SequentialAction(startToGarden, shake, gardenToStaging);
         double rollersAt = MecanumDriveEnhanced.timeUntil(wallSet, p -> p.position.y <= GARDEN_ROLLERS_Y);
         double rollersRun = Math.max(HiveAutoKit.WALL_COLLECT_MIN_S, MecanumDriveEnhanced.motionTime(wallSet) - rollersAt);
         Action wallSetLeg = new ParallelAction(wallSet,
@@ -107,35 +124,48 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
                 .splineToConstantHeading(flowerOne.position, Math.toRadians(180), flowerOneVelLimit, accel)
                 .build();
 
-        Action flowerOneToFlowerTwo = fast.actionBuilder(flowerOne, EndMode.SOFT)
-                .setTangent(Math.toRadians(0))
-                .splineToConstantHeading(HiveAutoKit.flowerDepart(flowerOne), Math.toRadians(-36.2), vel, accel)
-                .splineToSplineHeading(new Pose2d(-0.5, -39.0, Math.toRadians(195.4)), Math.toRadians(-5.5), vel, accel)
-                .splineToSplineHeading(flowerTwoStaging, Math.toRadians(-90), vel, accel)
-                .splineToConstantHeading(flowerTwo.position, Math.toRadians(-90), flowerTwoVelLimit, accel)
+        double flowerTwoRunDir = Math.atan2(flowerTwoStaging.position.y - flowerOneDrift.y, flowerTwoStaging.position.x - flowerOneDrift.x);
+        Action flowerOneToFlowerTwo = fast.pivotChain(flowerOne, EndMode.SOFT)
+                .then(fast.actionBuilder(flowerOne, EndMode.NONE)
+                        .setTangent(Math.toRadians(0))
+                        .splineToConstantHeading(flowerOneDrift, Math.toRadians(-40), vel, accel)
+                        .build(), null, 2)
+                .then(fast.actionBuilder(new Pose2d(flowerOneDrift, flowerTwoRunDir + Math.PI), EndMode.NONE)
+                        .setReversed(true)
+                        .splineTo(flowerTwoStaging.position, flowerTwoRunDir, vel, accel)
+                        .build())
+                .then(fast.actionBuilder(flowerTwoStaging, EndMode.NONE)
+                        .setTangent(Math.toRadians(-90))
+                        .splineToConstantHeading(flowerTwo.position, Math.toRadians(-90), vel, accel)
+                        .build(), flowerTwoVelLimit)
                 .build();
 
-        Action flowerTwoToPark = fast.actionBuilder(flowerTwo, EndMode.SOFT)
-                .setTangent(Math.toRadians(90))
-                .splineToConstantHeading(HiveAutoKit.flowerDepart(flowerTwo), Math.toRadians(106.1), vel, accel)
-                .splineToSplineHeading(new Pose2d(0.3, -37.9, Math.toRadians(-5.3)), Math.toRadians(175.9), vel, accel)
-                .splineToSplineHeading(approach(parkPose, -90, 4), Math.toRadians(-90), vel, accel)
-                .splineToConstantHeading(parkPose.position, Math.toRadians(-90), vel, accel)
+        Action flowerTwoToPark = fast.pivotChain(flowerTwo, EndMode.NONE)
+                .then(fast.actionBuilder(flowerTwo, EndMode.NONE)
+                        .setReversed(true)
+                        .splineTo(flowerTwoOut, Math.toRadians(90), vel, accel)
+                        .splineTo(new Vector2d(1, -39), Math.toRadians(180), vel, accel)
+                        .splineTo(new Vector2d(-40, -39), Math.toRadians(180), vel, accel)
+                        .splineTo(parkPose.position, Math.toRadians(-90), vel, accel)
+                        .build())
                 .build();
 
-        Action flowerOneToPark = fast.actionBuilder(flowerOne, EndMode.SOFT)
-                .setTangent(Math.toRadians(0))
-                .splineToConstantHeading(HiveAutoKit.flowerDepart(flowerOne), Math.toRadians(-33.3), vel, accel)
-                .splineToSplineHeading(new Pose2d(-48.0, -32.1, Math.toRadians(180)), Math.toRadians(-103.0), vel, accel)
-                .splineToSplineHeading(approach(parkPoseBack, -90, 4), Math.toRadians(-90), vel, accel)
-                .splineToConstantHeading(parkPoseBack.position, Math.toRadians(-90), vel, accel)
+        Action flowerOneToPark = fast.pivotChain(flowerOne, EndMode.SOFT)
+                .then(fast.actionBuilder(flowerOne, EndMode.NONE)
+                        .setReversed(true)
+                        .splineTo(flowerOneOut, Math.toRadians(0), vel, accel)
+                        .build(), null, 2)
+                .then(fast.actionBuilder(new Pose2d(flowerOneOut, Math.toRadians(-90)), EndMode.NONE)
+                        .setTangent(Math.toRadians(-90))
+                        .splineTo(parkPose.position, Math.toRadians(-90), vel, accel)
+                        .build())
                 .build();
 
-        Action stagingToPark = fast.actionBuilder(flowerOneStaging, EndMode.SOFT)
-                .setTangent(Math.toRadians(-123.3))
-                .splineToSplineHeading(new Pose2d(-47.4, -36.5, Math.toRadians(180)), Math.toRadians(-109.0), vel, accel)
-                .splineToSplineHeading(approach(parkPoseBack, -90, 4), Math.toRadians(-90), vel, accel)
-                .splineToConstantHeading(parkPoseBack.position, Math.toRadians(-90), vel, accel)
+        Action stagingToPark = fast.pivotChain(flowerOneStaging, EndMode.SOFT)
+                .then(fast.actionBuilder(new Pose2d(flowerOneStaging.position, Math.toRadians(-120)), EndMode.NONE)
+                        .setTangent(Math.toRadians(-120))
+                        .splineTo(parkPose.position, Math.toRadians(-90), vel, accel)
+                        .build())
                 .build();
 
         double volley = BiobuzzRobotConstants.volleyS();
@@ -209,7 +239,7 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
             AllianceSelector.show(telemetry);
             turret.refresh();
             telemetry.addData("Turret", "%.1f deg - must face FORWARD at INIT (zeroed there)", turret.getAngleDeg());
-            if (maxShotTurret > Turret.maxAngleDeg() - 3.0) {
+            if (Turret.maxAngleDeg() < 180.0 && maxShotTurret > Turret.maxAngleDeg() - 3.0) {
                 telemetry.addLine(String.format("TURRET TRAVEL TOO SMALL: shots need %.0f deg, TURRET_LIMIT_DEG is %.0f", maxShotTurret, Turret.maxAngleDeg()));
             }
             telemetry.addLine("Paths Built - Ready To Start");
@@ -246,6 +276,10 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
                 new ParallelAction(
                         intake2_0.feedPollen(BiobuzzRobotConstants.cycleShootingTime),
                         kit.pressIntoFlower(BiobuzzRobotConstants.volleyS())));
+    }
+
+    private static Vector2d offset(Vector2d from, double deg, double distance) {
+        return new Vector2d(from.x + distance * Math.cos(Math.toRadians(deg)), from.y + distance * Math.sin(Math.toRadians(deg)));
     }
 
     private boolean fits(double seconds) {

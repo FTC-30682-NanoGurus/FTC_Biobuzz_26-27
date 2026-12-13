@@ -123,7 +123,9 @@ public final class EnhancedFollower {
             Pose2dDual<Time> target;
             double rate = 1.0;
             if (traj != null) {
-                projected = Curves.project(traj.path, pose.position, projected);
+                projected = traj.path instanceof PivotChainPath
+                        ? ((PivotChainPath) traj.path).project(pose, projected)
+                        : Curves.project(traj.path, pose.position, projected);
                 double robotT = traj.profile.inverse(Math.min(projected, traj.path.length()));
                 double lag = clock - robotT;
                 lastLagS = lag;

@@ -81,6 +81,7 @@ public class Intake2_0 {
         flywheels = new NGMotor(hardwareMap, telemetry, BiobuzzRobotConstants.pollenFlywheel);
         gate = findGate(hardwareMap, telemetry);
         turret = new Turret(hardwareMap, telemetry, true);
+        Turret.markAutoZero();
         closeGate();   // hold the preload until the first shot opens it
         //flicker = new NGCRServo(hardwareMap, telemetry, BiobuzzRobotConstants.flicker);
         transferRollers = new NGMotor(hardwareMap, telemetry, BiobuzzRobotConstants.transferRollers);

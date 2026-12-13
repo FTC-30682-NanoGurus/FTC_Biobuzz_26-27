@@ -70,12 +70,14 @@ public class TurretConstants {
      */
     public static double TURRET_MOTOR_TICKS_PER_REV = 537.6;
 
-    /** Motor turns per turret turn: 55-tooth motor gear driving the 220-tooth turret gear = 4.0. */
-    public static double TURRET_GEAR_RATIO = 220.0 / 55.0;
+    /** Motor turns per turret turn: 64-tooth motor (driving) gear, 220-tooth turret (driven) gear = 3.4375. */
+    public static double TURRET_GEAR_RATIO = 220.0 / 64.0;
 
     /**
      * Flip if a POSITIVE power turns the turret CLOCKWISE seen from above (it must turn it to the
-     * robot's LEFT, CCW). Check with TurretTuningOpMode: the angle must go UP when the turret turns left.
+     * robot's LEFT, CCW): TurretTuningOpMode, left stick LEFT must turn it LEFT. Flips the MOTOR ONLY
+     * (Turret undoes the SDK's encoder flip) - the encoder sign is TURRET_ENCODER_REVERSED. Read at
+     * opmode start (restart after changing it).
      */
     public static boolean TURRET_MOTOR_REVERSED = false;
 
@@ -85,7 +87,19 @@ public class TurretConstants {
      * turret auto and the tuning opmode all read it live. Keep it a few degrees short of the hard
      * stops / cable limit.
      */
-    public static double TURRET_LIMIT_DEG = 180.0;
+    public static double TURRET_LIMIT_DEG = 70.0;
+
+    /**
+     * Flip ONLY the encoder sign (not the motor). Needed when positive power turns the turret LEFT but
+     * the angle goes DOWN (motor wires swapped relative to the encoder) - the turret then runs away
+     * from every target. Check by hand in TurretTuningOpMode INIT (turn it left: angle must go UP).
+     * Independent of TURRET_MOTOR_REVERSED (which only flips the motor). Read live.
+     */
+    public static boolean TURRET_ENCODER_REVERSED = false;
+    /** Stop the turret (latched) if it runs away from its target - see Turret.update. Keep true. */
+    public static boolean TURRET_RUNAWAY_GUARD = true;
+    /** ...once the error has grown this much, DEGREES, while pushed toward the target. */
+    public static double TURRET_RUNAWAY_DEG = 15.0;
 
     /** Past a limit by more than this, DEGREES, the motor is never pushed further out. */
     public static double TURRET_LIMIT_OVERSHOOT_DEG = 3.0;
@@ -94,10 +108,15 @@ public class TurretConstants {
     public static double TURRET_HARD_STOP_MARGIN_DEG = 1.0;
 
     /**
-     * A target that has crossed behind the robot keeps the turret waiting at the limit until it is
-     * this far past it, DEGREES, instead of swinging the long way round (Turret.chooseTargetDeg).
+     * 360 TRAVEL (TURRET_LIMIT_DEG 180, cable limited): an aim that has just crossed behind the robot
+     * keeps the turret WAITING at the cable limit while it is at most this far past it, DEGREES,
+     * instead of swinging the long way round on every wobble across the back (Turret.track).
      */
-    public static double TURRET_UNWRAP_HYST_DEG = 30.0;
+    public static double TURRET_UNWRAP_HYST_DEG = 50.0;
+    /** ...but only while the aim is still moving at least this fast, DEGREES/SECOND (a still aim swings at once). */
+    public static double TURRET_WRAP_WAIT_MIN_RATE_DEG_S = 15.0;
+    /** ...and never longer than this, SECONDS, then it swings round. */
+    public static double TURRET_WRAP_WAIT_MAX_S = 0.6;
 
     /**
      * Angle from ROBOT FORWARD to the turret's zero, degrees, CCW-positive. The encoder is reset with
@@ -123,30 +142,50 @@ public class TurretConstants {
 
     // ---- position controller (Turret.update) ----------------------------------------------------
 
-    /** Fastest the turret is asked to turn, DEGREES/SECOND (free speed is ~510: 340 rpm / 4). */
-    public static double TURRET_MAX_VEL_DEG_S = 400.0;
+    /** Fastest the turret is asked to turn, DEGREES/SECOND (free speed is ~593: 340 rpm / 3.4375). */
+    public static double TURRET_MAX_VEL_DEG_S = 300.0; //400 - SAFE START, raise in steps (see TurretTuningOpMode)
     /** Braking it plans with near the target, DEGREES/SECOND^2. Lower = gentler, no overshoot. */
-    public static double TURRET_DECEL_DEG_S2 = 1500.0;
+    public static double TURRET_DECEL_DEG_S2 = 900.0; //1500 - SAFE START
     /** Requested speed per degree of error near the target, 1/SECOND. Higher = snappier settle. */
-    public static double TURRET_POS_KP = 12.0;
+    public static double TURRET_POS_KP = 16.0; //8, 12 - SAFE START
     /** Feedforward power per DEGREE/SECOND (~1 / free speed). TODO-TUNE. */
-    public static double TURRET_KV = 0.0019;
+    public static double TURRET_KV = 0.0017;
     /** Power per DEGREE/SECOND of speed error. TODO-TUNE: raise until it tracks, lower if it buzzes. */
-    public static double TURRET_KVEL = 0.003;
+    public static double TURRET_KVEL = 0.001; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
     /** Power to overcome friction whenever it is asked to move. TODO-TUNE: just below what starts it moving. */
-    public static double TURRET_KS = 0.05;
-    public static double TURRET_MAX_POWER = 1.0;
+    public static double TURRET_KS = 0.040;
+    /** Hard cap on turret motor power, also for the left-stick manual mode. SAFE START 0.35, raise last. */
+    public static double TURRET_MAX_POWER = 0.8; //1.0
     /** Errors below this are left alone, DEGREES (no buzzing). */
-    public static double TURRET_DEADBAND_DEG = 0.4;
+    public static double TURRET_DEADBAND_DEG = 0.50; //0.4 - SAFE START (gear backlash) 0.75
+    /**
+     * ANTI-BUZZ 1 - settle hysteresis: once a STILL target is reached (inside TURRET_DEADBAND_DEG) the
+     * motor is braked at 0 until the error grows past this, DEGREES. Buzz still there -> raise it
+     * (keep it below AIM_READY_TOLERANCE_DEG). Holds sloppy -> lower it.
+     */
+    public static double TURRET_HOLD_REENGAGE_DEG = 1.2;
+    /** A target turning slower than this counts as STILL for the anti-buzz features, DEGREES/SECOND. */
+    public static double TURRET_HOLD_STILL_RATE_DEG_S = 5.0;
+    /**
+     * ANTI-BUZZ 2 - kS taper: near a still target the friction power TURRET_KS is scaled by
+     * error / this, DEGREES (full kS beyond it), never below TURRET_KS_TAPER_MIN x kS. 0 = off.
+     * Stops short of the target and won't creep in -> raise TURRET_KS_TAPER_MIN or lower this.
+     */
+    public static double TURRET_KS_TAPER_DEG = 3.0;
+    public static double TURRET_KS_TAPER_MIN = 0.5;
     /** On target also needs the turret moving within this of the target's own rate, DEGREES/SECOND. */
     public static double TURRET_ON_TARGET_MAX_RATE_DEG_S = 30.0;
 
     // ---- chassis assist (target outside the turret's travel) ------------------------------------
 
-    /** The chassis starts turning once the aim needs more than the travel minus this, DEGREES. */
+    /**
+     * The chassis turns (teleop, RT held, not shoot-on-the-move) when the turret target is outside
+     * the travel - with the 360 travel only while the turret waits at the cable limit - until the
+     * target is this far back inside it, DEGREES.
+     */
     public static double TURRET_CHASSIS_ASSIST_MARGIN_DEG = 5.0;
     /** Chassis turn rate per radian of excess, rad/s per rad, and its cap, rad/s. */
-    public static double TURRET_CHASSIS_ASSIST_KP = 4.0;
+    public static double TURRET_CHASSIS_ASSIST_KP = 5.0;
     public static double TURRET_CHASSIS_ASSIST_MAX = 3.0;
 
     // =============================================================================================
@@ -264,7 +303,7 @@ public class TurretConstants {
      * estimate at every range.
      */
     public static double CAMERA_OFFSET_X_IN = -7.0;
-    public static double CAMERA_OFFSET_Y_IN = 0.0;
+    public static double CAMERA_OFFSET_Y_IN = -0.8;
     public static double CAMERA_OFFSET_Z_IN = 8.5;
 
     /**
@@ -550,6 +589,8 @@ public class TurretConstants {
     public static double BEARING_MAX_LATENCY_S = 0.25;
 
     /**
+     * LEGACY - only TurretAimController (TurretDriveShootTeleOp) reads it. BiobuzzTurretTeleOp uses
+     * ShootOnTheMove (time-of-flight table, iterated virtual target) instead.
      * Projectile flight time used to LEAD the shot while the robot is moving, SECONDS.
      * 0.0 disables lead entirely, which is correct until it is measured.
      * TODO-MEASURE (optional/advanced): time a shot from release to arrival at a mid-range target.
