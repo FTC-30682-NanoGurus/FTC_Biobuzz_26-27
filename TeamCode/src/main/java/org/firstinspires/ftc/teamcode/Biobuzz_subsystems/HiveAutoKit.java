@@ -322,6 +322,19 @@ public class HiveAutoKit {
         });
     }
 
+    /**
+     * Marks the planned park as started, so {@link #guardPark} stops watching the clock, without
+     * touching the intake or the ramp. For a park leg wrapped in {@link #leaveFlower}, which still
+     * needs the FLOWER intake running and the ramp down until it is clear; follow the leg with
+     * {@link #beginPark}.
+     */
+    public Action parkingStarted() {
+        return instant(() -> {
+            parking = true;
+            log("parking");
+        });
+    }
+
     /** Also stows the FLOWER ramp, in case a leg back from a FLOWER was cut short. */
     public Action transfer() {
         return new SequentialAction(instant(() -> {

@@ -15,6 +15,8 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
+import java.util.function.BooleanSupplier;
+
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.BiobuzzRobotConstants;
 import org.firstinspires.ftc.teamcode.DECODERobotConstants;
@@ -352,8 +354,10 @@ public class Intake2_0 {
     }
 
     private void stopIntakeToGate() {
-        stopRollers();
-        stopTransferRollers();
+        if (!feedingPollen) {
+            stopRollers();
+            stopTransferRollers();
+        }
         intakingToGate = false;
         jamGuard.reset();
     }
@@ -504,6 +508,7 @@ public class Intake2_0 {
             private final ElapsedTime waitTimer = new ElapsedTime(), gateTimer = new ElapsedTime(),
                     feedTimer = new ElapsedTime(), meterTimer = new ElapsedTime();
             private boolean meterPaused = false;
+            private boolean preOpened = false;
 
             @Override
             public boolean run(@NonNull TelemetryPacket p) {
@@ -513,7 +518,9 @@ public class Intake2_0 {
                     intakingToGate = false;
                     transferJammed = false;
                     jamGuard.reset();
-                    closeGate();
+                    preOpened = gatePreOpened;
+                    gatePreOpened = false;
+                    if (!preOpened) closeGate();
                     runTransferRollers(0);
                     waitTimer.reset();
                     stage = 1;
@@ -521,7 +528,12 @@ public class Intake2_0 {
                 }
                 if (stage == 1) {
                     if (!pollenReadyToShoot() && !timedOut) return true;
-                    if (BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN && BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS > 0) {
+                    if (preOpened) {
+                        feedingPollen = true;
+                        meterPaused = false;
+                        feedTimer.reset();
+                        stage = 3;
+                    } else if (BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN && BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS > 0) {
                         setTransferPower(-BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_POWER);
                         gateTimer.reset();
                         stage = 4;
@@ -586,6 +598,153 @@ public class Intake2_0 {
         };
     }
 
+    /** The gate was opened ahead of the shot by {@link #preOpenGate} and nothing has fed through it yet. */
+    private boolean gatePreOpened = false;
+
+    /** Seconds {@link #preOpenGate} takes: the pre-open transfer reverse, then the gate swing. */
+    public double gateOpenS() {
+        double reverse = BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN
+                ? BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS / 1000.0 : 0.0;
+        return reverse + BiobuzzRobotConstants.gateTravelS(gateClosedPos, gateOpenPos);
+    }
+
+    /**
+     * Opens the pollen gate ahead of a shot, so it is already open when the robot reaches the shooting
+     * position: the intake (wall or FLOWER, the ramp stays where it is) and the transfer stop, the
+     * transfer runs backwards for TRANSFER_PRE_OPEN_REVERSE_MS with the gate still closed, then the gate
+     * opens and this ends once it has swung clear. Nothing drives the pollen while the gate stands
+     * open; the next {@link #feedPollen} or {@link #feedUntil} starts feeding without its own reverse
+     * and gate wait. Takes {@link #gateOpenS}.
+     */
+    public Action preOpenGate() {
+        return new Action() {
+            private int stage = 0;
+            private final ElapsedTime timer = new ElapsedTime();
+
+            @Override
+            public boolean run(@NonNull TelemetryPacket p) {
+                if (stage == 0) {
+                    flowerIntakeActive = false;
+                    stopIntakeToGate();
+                    transferJammed = false;
+                    gatePreOpened = false;
+                    closeGate();
+                    if (BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN && BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS > 0) {
+                        runTransferRollers(-BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_POWER);
+                    }
+                    timer.reset();
+                    stage = 1;
+                }
+                if (stage == 1) {
+                    double reverseS = BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN
+                            ? BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS / 1000.0 : 0.0;
+                    if (timer.seconds() < reverseS) return true;
+                    runTransferRollers(0);
+                    openGate();
+                    timer.reset();
+                    stage = 2;
+                }
+                if (timer.seconds() < BiobuzzRobotConstants.gateTravelS(gateClosedPos, gateOpenPos)) return true;
+                gatePreOpened = true;
+                return false;
+            }
+        };
+    }
+
+    /**
+     * Shoots continuously until {@code done} returns true: gate open (opened here first, as
+     * {@link #feedPollen} does, unless {@link #preOpenGate} already did), transfer at TRANSFER_FEED_POWER
+     * with FEED_METERING pauses, and the intake rollers running the whole time, so pollen picked up
+     * meanwhile (a FLOWER with the ramp down) goes straight through to the flywheel. Then the gate
+     * closes, the rollers stop and the transfer reverses as after a volley. The flower ramp is not
+     * touched. Wait for the wheel and the aim before starting it.
+     */
+    public Action feedUntil(BooleanSupplier done) {
+        return new Action() {
+            private int stage = 0;
+            private final ElapsedTime timer = new ElapsedTime(), meterTimer = new ElapsedTime();
+            private boolean meterPaused = false;
+
+            @Override
+            public boolean run(@NonNull TelemetryPacket p) {
+                if (stage == 0) {
+                    flowerIntakeActive = false;
+                    intakingToGate = false;
+                    transferJammed = false;
+                    jamGuard.reset();
+                    boolean preOpened = gatePreOpened;
+                    gatePreOpened = false;
+                    if (preOpened) {
+                        stage = 2;
+                    } else {
+                        closeGate();
+                        runTransferRollers(BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN
+                                ? -BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_POWER : 0);
+                        timer.reset();
+                        stage = 1;
+                    }
+                }
+                if (stage == 1) {
+                    double reverseS = BiobuzzTurretTeleOp.TRANSFER_REVERSE_BEFORE_OPEN
+                            ? BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS / 1000.0 : 0.0;
+                    if (timer.seconds() < reverseS) return true;
+                    runTransferRollers(0);
+                    openGate();
+                    timer.reset();
+                    stage = 4;
+                }
+                if (stage == 4) {
+                    if (timer.seconds() < BiobuzzRobotConstants.gateTravelS(gateClosedPos, gateOpenPos)) return true;
+                    stage = 2;
+                }
+                if (stage == 2) {
+                    feedingPollen = true;
+                    meterPaused = false;
+                    stage = 3;
+                }
+                if (!done.getAsBoolean()) {
+                    meter();
+                    runTransferRollers(meterPaused ? FlywheelShotControl.FEED_PAUSE_POWER
+                            : BiobuzzRobotConstants.TRANSFER_FEED_POWER);
+                    runRollers(meterPaused ? BiobuzzRobotConstants.intakePower : BiobuzzRobotConstants.transferPower);
+                    return true;
+                }
+                closeGate();
+                stopRollers();
+                feedingPollen = false;
+                if (BiobuzzTurretTeleOp.TRANSFER_REVERSE_ON_RELEASE) {
+                    setTransferPower(-BiobuzzTurretTeleOp.TRANSFER_RELEASE_REVERSE_POWER);
+                    unjamming = true;
+                    unjamTimer.reset();
+                } else {
+                    stopTransferRollers();
+                }
+                return false;
+            }
+
+            private void meter() {
+                if (!FlywheelShotControl.FEED_METERING) {
+                    meterPaused = false;
+                    return;
+                }
+                double deficit = flywheels.targetVelocity - NGMotorFlywheelTuner.getSmoothedVelocity(flywheels);
+                if (!meterPaused && deficit > FlywheelShotControl.FEED_PAUSE_DROP_TPS) {
+                    meterPaused = true;
+                    meterTimer.reset();
+                } else if (meterPaused && (deficit <= FlywheelShotControl.FEED_RESUME_TPS
+                        || meterTimer.seconds() >= FlywheelShotControl.FEED_PAUSE_MAX_S)) {
+                    meterPaused = false;
+                }
+            }
+        };
+    }
+
+    /** The pollen flywheel's filtered speed as a fraction of its target (0 when it has no target). */
+    public double pollenSpeedFraction() {
+        double target = flywheels.targetVelocity;
+        return target > 0 ? NGMotorFlywheelTuner.getSmoothedVelocity(flywheels) / target : 0.0;
+    }
+
     public Action collect(double time) {
         return new SequentialAction(
                 new InstantAction(() -> runRollers(1)),
@@ -636,6 +795,7 @@ public class Intake2_0 {
      */
     public void stopAllFeeding() {
         flowerIntakeActive = false;
+        gatePreOpened = false;
         feedingPollen = false;
         intakingToGate = false;
         transferJammed = false;

@@ -69,7 +69,8 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  * GAMEPAD 1
  *   Left stick .......... drive (field centric)       Right stick X ... turn
  *   LB (hold) precision                               Y field centric   X heading hold
- *   Dpad left ........... translation hold            Back / Options .. re-zero "forward"
+ *   Dpad left ........... translation hold            Back / Options .. re-zero "forward" (point the robot
+ *                                                     AWAY from the drivers first: also fixes the pose heading)
  *   A ................... intake + transfer on/off     B (hold) ........ both reverse
  *                         (a transfer jam while intaking switches the transfer off: A, B or RT clears it;
  *                          an INTAKE jam of IntakeJamGuard.JAM_TIME_S switches the intake off and the
@@ -88,6 +89,7 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  *   X ................... clear the BEAM state: count to 0 and the "blocked" light off
  *
  * INIT: B = RED alliance, X = BLUE (either pad).  gamepad2 Y = re-zero the turret (face it FORWARD).
+ *       gamepad1 dpad = which way the robot faces at START (no auto pose): up = away from drivers, left, right, down.
  * </pre>
  */
 @Config
@@ -356,6 +358,13 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     /** Start from the pose the last auto stored; else BiobuzzRobotConstants.teleopDefaultStart*. */
     public static boolean USE_AUTO_END_POSE = true;
+    /**
+     * gamepad1 Back / Options (re-zero "forward") also sets the POSE heading to "away from our drivers"
+     * (field 90 red / -90 blue): point the robot straight away from the drivers and press it to fix a
+     * wrong heading. The camera only corrects x / y, never the heading, so a wrong heading otherwise
+     * stays for the whole match (odometry then adds every move along the wrong axis). Read live.
+     */
+    public static boolean BACK_RESETS_POSE_HEADING = true;
 
     // ---------------------------------------------------------------------------------------------
 
@@ -1166,7 +1175,14 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         aligner = new HiveAligner(hardwareMap, mecaTank, AllianceSelector.red(), CAMERA_ENABLED);
 
         boolean prevY2 = false;
+        // Which way the robot faces at START when there is no auto pose, drivers' view (alliance frame):
+        // dpad up = away from the drivers (90), left = 180, right = 0, down = toward the drivers (270).
+        double startFacingDeg = BiobuzzRobotConstants.teleopDefaultStartHeadingDeg;
         while (!isStarted() && !isStopRequested()) {
+            if (gamepad1.dpad_up) startFacingDeg = 90.0;
+            if (gamepad1.dpad_left) startFacingDeg = 180.0;
+            if (gamepad1.dpad_right) startFacingDeg = 0.0;
+            if (gamepad1.dpad_down) startFacingDeg = 270.0;
             bulkRead.clearCache();
             AllianceSelector.poll(gamepad1, gamepad2);
             aligner.setAlliance(AllianceSelector.red());
@@ -1180,9 +1196,15 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             telemetry.addLine("A = intake   B = reverse   RB = flower ramp   dpad up/down = velocity");
             AllianceSelector.show(telemetry);
             telemetry.addData("Start pose", USE_AUTO_END_POSE && stored != null
-                    ? String.format("from the last auto: (%.1f, %.1f) %.0f deg", stored.position.x, stored.position.y,
-                    Math.toDegrees(stored.heading.toDouble()))
-                    : "DEFAULT - put the robot in our LOADING ZONE, facing away from our drivers");
+                    ? String.format("from the last auto: (%.1f, %.1f) %.0f deg  (wrong? set USE_AUTO_END_POSE false)",
+                    stored.position.x, stored.position.y, Math.toDegrees(stored.heading.toDouble()))
+                    : "DEFAULT - put the robot in our LOADING ZONE");
+            if (!(USE_AUTO_END_POSE && stored != null)) {
+                telemetry.addData("Robot faces at START", "%s  (gamepad1 dpad: up = away from drivers, left, right, down = toward drivers)",
+                        startFacingDeg == 90.0 ? "AWAY FROM DRIVERS" : startFacingDeg == 180.0 ? "LEFT"
+                                : startFacingDeg == 0.0 ? "RIGHT" : startFacingDeg == 270.0 ? "TOWARD DRIVERS"
+                                : String.format("%.0f deg", startFacingDeg));
+            }
             telemetry.addData("Turret zero", turret.keptAutoZero()
                     ? "kept from the AUTO (turret free to turn by hand now; face it FORWARD + gamepad2 Y to re-zero)"
                     : "set at INIT - turret must face FORWARD now (turn it by hand, then gamepad2 Y re-zeroes)");
@@ -1227,7 +1249,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         boolean guessedPose = !(USE_AUTO_END_POSE && stored != null);
         mecaTank.setPoseEstimate(guessedPose ? PoseStorage.allianceToField(red, new Pose2d(
                 BiobuzzRobotConstants.teleopDefaultStartX, BiobuzzRobotConstants.teleopDefaultStartY,
-                Math.toRadians(BiobuzzRobotConstants.teleopDefaultStartHeadingDeg))) : stored);
+                Math.toRadians(startFacingDeg))) : stored);
         aligner.setFieldReferenced(guessedPose);
         mecaTank.updatePoseEstimate();
         mecaTank.resetDriveHeading();
@@ -1283,6 +1305,12 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             if (gamepad1.x && !prevX) MecaTank.HEADING_HOLD = !MecaTank.HEADING_HOLD;
             if (gamepad1.dpad_left && !prevLeft1) MecaTank.TRANSLATION_HOLD = !MecaTank.TRANSLATION_HOLD;
             if ((gamepad1.back && !prevBack) || (gamepad1.options && !prevOptions)) {
+                if (BACK_RESETS_POSE_HEADING) {
+                    // The robot is pointed straight away from the drivers: that IS the field heading.
+                    pose = new Pose2d(pose.position.x, pose.position.y, MecaTank.driverForwardHeading(red));
+                    mecaTank.setPoseEstimate(pose);
+                    if (shotHoldActive && holdPose != null) holdPose = new Pose2d(holdPose.position, pose.heading.toDouble());
+                }
                 mecaTank.resetDriveHeading();
                 driverForwardRef = pose.heading.toDouble();
             }

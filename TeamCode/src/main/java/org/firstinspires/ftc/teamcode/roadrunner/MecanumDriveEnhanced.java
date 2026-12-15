@@ -598,6 +598,28 @@ public final class MecanumDriveEnhanced {
         return t;
     }
 
+    /**
+     * Planned pose {@code t} seconds after the start of {@code a} (the end pose past its end). Only
+     * the first-level sequence of paths/sleeps is searched, as {@link #timeUntil}.
+     */
+    public static Pose2d poseAtTime(Action a, double t) {
+        List<Action> seq = new ArrayList<>();
+        flatten(a, seq);
+        Pose2d last = null;
+        double start = 0;
+        for (Action c : seq) {
+            if (c instanceof FollowAction) {
+                TimeTrajectory tt = ((FollowAction) c).timeTrajectory;
+                if (t <= start + tt.duration) return tt.get(Math.max(0, t - start)).value();
+                last = tt.get(tt.duration).value();
+                start += tt.duration;
+            } else {
+                start += motionTime(c);
+            }
+        }
+        return last;
+    }
+
     private static void flatten(Action a, List<Action> out) {
         if (a instanceof SequentialAction) {
             for (Action c : ((SequentialAction) a).getInitialActions()) flatten(c, out);

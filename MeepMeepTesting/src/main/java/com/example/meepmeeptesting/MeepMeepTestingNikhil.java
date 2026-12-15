@@ -47,7 +47,7 @@ public class MeepMeepTestingNikhil {
     // BiobuzzRobotConstants.flowerCollectTime: every collectFromFlower in every BIOBUZZ auto.
     static final double FLOWER_COLLECT_TIME = 2.5;
     // BiobuzzRobotConstants.gateTravelS(closed 0.88 -> open 0.62): the transfer waits for the gate to swing open.
-    static final double GATE_OPEN_S = Math.abs(0.62 - 0.88) * 180.0 / 60.0 * 0.25 + 0.40;
+    static final double GATE_OPEN_S = Math.abs(0.62 - 0.88) * 180.0 / 60.0 * 0.25 + 0.0;
     // BiobuzzTurretTeleOp.TRANSFER_PRE_OPEN_REVERSE_MS: the transfer reverses before the gate opens, every volley.
     static final double PRE_OPEN_REVERSE_S = 0.15;
     // One volley as the autos run it: gate swing, then one cycle.
@@ -84,7 +84,7 @@ public class MeepMeepTestingNikhil {
     // Biobuzz_2_Tip_Enhanced_Auto (gold), 360 TURRET robot driven by MecanumDriveEnhanced. Every pivot is part
     // of a PIVOT CHAIN (PivotChainPath copy below): the pivot and the drive after it are ONE motion timed by the
     // motor-model profile, so the robot never stops between turning and driving (a full-speed pivot rolls
-    // tank-style into the first few inches of the next straight, no wheel speed step). Start on the right wall facing down at the wall set (64.5,-36,270), turret
+    // tank-style into the first few inches of the next straight, no wheel speed step). Start on the right wall facing down at the wall set (64.5,-33,270), turret
     // turned back at the RIGHT CELL (-109 deg), preload, forward into the GARDEN nose 10 deg toward the wall,
     // strafe 2.5 in right + short back/forth shake ending backed off the wall, pivot+straight under the HIVE to
     // FLOWER 1's line-up pose (pivot to 180 on arrival), wall-set shot, straight into FLOWER 1, shot from it,
@@ -96,12 +96,13 @@ public class MeepMeepTestingNikhil {
     // Which bottom-FLOWER choice to draw (the robot picks it at run time from the time left):
     //   0 = no time: park from FLOWER 1
     //   1 = intake the bottom FLOWER, then park holding it for TeleOp
-    //   2 = intake the bottom FLOWER, assurance volley from it, then park
-    // Offline (PRELOAD_SPINUP_S = 4): 0 = ~21.6 s, 1 = ~29.0 s, 2 = ~30.6 s. With a 1.5 s spin-up 2 parks at
-    // ~28.1 s. Driving = ~14.7 s (shake 1.2 s of it), the rest is 4 volleys + 2 FLOWER collects.
+    //   2 = intake the bottom FLOWER, back out past the HIVE, stop at (-54,-38) for the assurance
+    //       volley at the rear (LEFT) CELL (~45 in), then curve down the left of the LOADING ZONE and
+    //       strafe right into it, pushing a partner parked there
+    // The longer shot + strafe-push park legs are paid for by the continuous FLOWER 1 -> FLOWER 2 route (~0.3 s each way).
     static final int ENHANCED_F2 = 2;
     // Biobuzz_2_Tip_Enhanced_Auto: START_Y, INTAKE_ANGLE_DEG, SHAKE_STRAFE_IN, SHAKE_IN, SHAKE_MOVES.
-    static final double ENHANCED_START_Y = -36;
+    static final double ENHANCED_START_Y = -33;   // back edge on the tile seam 24 in below center, side on the wall
     static final double ENHANCED_INTAKE_ANGLE_DEG = 10;
     static final double ENHANCED_SHAKE_STRAFE_IN = 2.5;
     static final double ENHANCED_SHAKE_IN = 3.0;
@@ -112,6 +113,8 @@ public class MeepMeepTestingNikhil {
     static final double ENHANCED_GARDEN_VEL = 8;
     // Typical end convergence of MecanumDriveEnhanced at a shot pose (PRECISE leaves as soon as it settles).
     static final double ENHANCED_CONVERGE_S = 0.15;
+    // Biobuzz_2_Tip_Enhanced_Auto.FLOWER_ONE_SHOOT_S: shooting + intaking at FLOWER 1 with the gate open.
+    static final double ENHANCED_FLOWER_ONE_SHOOT_S = 2.0;
     // Battery voltage the enhanced profile plans with (MecanumDriveEnhanced.planVoltage of a ~12.7 V battery).
     static final double ENHANCED_PLAN_VOLTAGE = 12.0;
     // MecanumDriveEnhanced.PARAMS.maxAngAccel (pivot angular acceleration, rad/s^2).
@@ -1210,8 +1213,6 @@ public class MeepMeepTestingNikhil {
             Pose2d eFlowerTwo = new Pose2d(22, -57, Math.toRadians(-90));
             Pose2d eFlowerTwoStaging = enhancedApproach(eFlowerTwo, -90, 10);
             Vector2d eFlowerOneOut = new Vector2d(-47, -26.1), eFlowerTwoOut = new Vector2d(22, -49);
-            Vector2d eFlowerOneDrift = new Vector2d(-48, -29.5);
-            double eF2RunDir = Math.atan2(eFlowerTwoStaging.position.y - eFlowerOneDrift.y, eFlowerTwoStaging.position.x - eFlowerOneDrift.x);
             Pose2d ePark = new Pose2d(-51, -58, Math.toRadians(270));
             VelConstraint eVel = enhancedVel();
             AccelConstraint eAccel = new ProfileAccelConstraint(-1000, 1000);
@@ -1220,10 +1221,11 @@ public class MeepMeepTestingNikhil {
             VelConstraint eFlowerTwoVel = enhancedSlowZone(p -> Math.hypot(p.position.x - eFlowerTwo.position.x, p.position.y - eFlowerTwo.position.y) < 5, 18);
 
             java.util.List<Action> e = new java.util.ArrayList<>();
-            e.add(new SleepAction(PRELOAD_SPINUP_S + VOLLEY_S));   // preload volley, turret turned back at the RIGHT CELL
+            e.add(new SleepAction(PRELOAD_SPINUP_S + CYCLE_SHOOTING_TIME));   // preload volley (gate opens during the spin-up), RIGHT CELL
             TrajectoryActionBuilder wall = enhancedBuilder(eBegin)
-                    .setTangent(Math.toRadians(264))   // startToGarden: forward, nose toward the wall
-                    .splineToSplineHeading(eGardenEnd, Math.toRadians(ia - 6), eGardenVel, eAccel)
+                    .setTangent(Math.toRadians(270))   // startToGarden: straight down the wall, no sideways movement,
+                    .splineToConstantHeading(new Vector2d(eBegin.position.x, -52), Math.toRadians(270), eGardenVel, eAccel)
+                    .splineToSplineHeading(eGardenEnd, Math.toRadians(255), eGardenVel, eAccel)   // then swing the nose 10 deg in, back swinging off the wall
                     .strafeTo(eShakeSide);   // shake: a little to the robot's right, then short back / forth, ending back
             for (int i = 0; i < (ENHANCED_SHAKE_MOVES | 1); i++) wall = wall.strafeTo(i % 2 == 0 ? eShakeBack : eShakeSide);
             e.add(wall.build());
@@ -1232,10 +1234,10 @@ public class MeepMeepTestingNikhil {
                             .splineTo(new Vector2d(13.2, -46.9), Math.toRadians(166), eVel, eAccel)
                             .splineTo(eStaging.position, Math.toRadians(149), eVel, eAccel)), null)
                     .endHeading(Math.toRadians(180)).build()));
-            e.add(new SleepAction(ENHANCED_CONVERGE_S + VOLLEY_S));   // wall-set volley, lined up with FLOWER 1
+            e.add(new SleepAction(ENHANCED_CONVERGE_S + CYCLE_SHOOTING_TIME));   // wall-set volley (gate opened on arrival); feed keeps running
             e.add(enhancedBuilder(eStaging).setTangent(Math.toRadians(180))   // stagingToFlowerOne (ramp lowers on the way)
                     .splineToConstantHeading(eFlowerOne.position, Math.toRadians(180), eFlowerOneVel, eAccel).build());
-            e.add(new SleepAction(FLOWER_COLLECT_TIME + VOLLEY_S));   // collect, then FLOWER 1 volley from the FLOWER
+            e.add(new SleepAction(ENHANCED_FLOWER_ONE_SHOOT_S));   // ramp down, still shooting: intake + shoot at FLOWER 1, then gate closes
             if (ENHANCED_F2 == 0) {
                 e.add(enhancedChainAction(enhancedChain(eFlowerOne)   // flowerOneToPark
                         .then(enhancedPath(eFlowerOne, b -> b.setReversed(true).splineTo(eFlowerOneOut, Math.toRadians(0), eVel, eAccel)), null, 2)
@@ -1243,22 +1245,41 @@ public class MeepMeepTestingNikhil {
                                 .splineTo(ePark.position, Math.toRadians(-90), eVel, eAccel)), null)
                         .build()));
             } else {
-                e.add(enhancedChainAction(enhancedChain(eFlowerOne)   // flowerOneToFlowerTwo
-                        .then(enhancedPath(eFlowerOne, b -> b.setTangent(Math.toRadians(0))   // straight back, then curve down
-                                .splineToConstantHeading(eFlowerOneDrift, Math.toRadians(-40), eVel, eAccel)), null, 2)
-                        .then(enhancedPath(new Pose2d(eFlowerOneDrift, eF2RunDir + Math.PI), b -> b.setReversed(true)   // snap pivot, straight backward
-                                .splineTo(eFlowerTwoStaging.position, eF2RunDir, eVel, eAccel)), null)
-                        .then(enhancedPath(eFlowerTwoStaging, b -> b.setTangent(Math.toRadians(-90))   // snap pivot down, straight in
-                                .splineToConstantHeading(eFlowerTwo.position, Math.toRadians(-90), eVel, eAccel)), eFlowerTwoVel)
+                e.add(enhancedChainAction(enhancedChain(eFlowerOne)   // flowerOneToFlowerTwo: one continuous move - 8 in straight
+                        .then(enhancedPath(eFlowerOne, b -> b.setTangent(Math.toRadians(0))   // back (ramp clear), curve down to an exact
+                                .splineToConstantHeading(new Vector2d(-49, -26.1), Math.toRadians(0), eVel, eAccel)   // straight past the
+                                .splineToSplineHeading(new Pose2d(-17.5, -40, Math.toRadians(170)), Math.toRadians(0), eVel, eAccel)   // HIVE at y -40
+                                .splineToSplineHeading(new Pose2d(6, -40, Math.toRadians(196)), Math.toRadians(0), eVel, eAccel)   // turning on the
+                                .splineToSplineHeading(eFlowerTwoStaging, Math.toRadians(-90), eVel, eAccel)   // way, curve down into
+                                .splineToConstantHeading(eFlowerTwo.position, Math.toRadians(-90), eFlowerTwoVel, eAccel)), null)   // FLOWER 2
                         .build()));
-                e.add(new SleepAction(FLOWER_COLLECT_TIME + (ENHANCED_F2 == 2 ? VOLLEY_S : 0)));   // collect (+ assurance volley)
-                e.add(enhancedChainAction(enhancedChain(eFlowerTwo)   // flowerTwoToPark
-                        .then(enhancedPath(eFlowerTwo, b -> b.setReversed(true)   // straight back until the ramp is clear, then one
-                                .splineTo(eFlowerTwoOut, Math.toRadians(90), eVel, eAccel)   // continuous backward arc, a little wide around
-                                .splineTo(new Vector2d(1, -39), Math.toRadians(180), eVel, eAccel)   // the parked partner, into the park
-                                .splineTo(new Vector2d(-40, -39), Math.toRadians(180), eVel, eAccel)
-                                .splineTo(ePark.position, Math.toRadians(-90), eVel, eAccel)), null)
-                        .build()));
+                e.add(new SleepAction(FLOWER_COLLECT_TIME));   // collect (no shot at the FLOWER: no line into the up CELL from there)
+                if (ENHANCED_F2 == 2) {
+                    Vector2d eShotRunStart = new Vector2d(-2, -37.5), eShotRunEnd = new Vector2d(-29, -37);
+                    double eShotRunDir = Math.atan2(eShotRunEnd.y - eShotRunStart.y, eShotRunEnd.x - eShotRunStart.x);
+                    Pose2d eFlowerTwoShot = new Pose2d(-54, -38, Math.toRadians(9));
+                    e.add(enhancedChainAction(enhancedChain(eFlowerTwo)   // flowerTwoToShot: straight back until the ramp is clear,
+                            .then(enhancedPath(eFlowerTwo, b -> b.setReversed(true)   // backward arc, exact straight past the HIVE
+                                    .splineTo(eFlowerTwoOut, Math.toRadians(90), eVel, eAccel)   // (4.7 in clear, 2 in higher than before so
+                                    .splineTo(eShotRunStart, eShotRunDir, eVel, eAccel)   // farther from the partner), then up-left to
+                                    .splineTo(eShotRunEnd, eShotRunDir, eVel, eAccel)   // the shot, SOFT stop
+                                    .splineTo(eFlowerTwoShot.position, Math.toRadians(189), eVel, eAccel)), null)
+                            .build()));
+                    e.add(new SleepAction(ENHANCED_CONVERGE_S + CYCLE_SHOOTING_TIME));   // assurance volley at the rear (LEFT) CELL, ~45 in, gate pre-opened
+                    e.add(enhancedChainAction(enhancedChain(eFlowerTwoShot)   // flowerTwoShotToPark: curve down the LEFT side of the
+                            .then(enhancedPath(eFlowerTwoShot, b -> b.setTangent(Math.toRadians(-115))   // LOADING ZONE (turning to 80 deg,
+                                    .splineToSplineHeading(new Pose2d(-56.5, -54, Math.toRadians(80)), Math.toRadians(-30), eVel, eAccel)   // ~1 in
+                                    .splineToConstantHeading(new Vector2d(-49.5, -54), Math.toRadians(0), eVel, eAccel)), null)   // clear of
+                            .build()));   // the partner), then strafe right at ~23 in/s: the side pushes the partner ~6 in
+                } else {
+                    e.add(enhancedChainAction(enhancedChain(eFlowerTwo)   // flowerTwoToPark (intake only, no stop)
+                            .then(enhancedPath(eFlowerTwo, b -> b.setReversed(true)
+                                    .splineTo(eFlowerTwoOut, Math.toRadians(90), eVel, eAccel)
+                                    .splineTo(new Vector2d(1, -39), Math.toRadians(180), eVel, eAccel)
+                                    .splineTo(new Vector2d(-40, -39), Math.toRadians(180), eVel, eAccel)
+                                    .splineTo(ePark.position, Math.toRadians(-90), eVel, eAccel)), null)
+                            .build()));
+                }
             }
             enhancedBot.runAction(new SequentialAction(e));
         }

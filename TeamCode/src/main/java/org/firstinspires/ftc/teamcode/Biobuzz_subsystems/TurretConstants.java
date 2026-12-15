@@ -135,7 +135,7 @@ public class TurretConstants {
      * Sideways offset of the shot line from the pivot, INCHES, + = LEFT of the barrel direction
      * (0 = the ball leaves straight over the pivot). TODO-MEASURE. A miss that grows when close.
      */
-    public static double TURRET_SHOT_LATERAL_IN = 0.0;
+    public static double TURRET_SHOT_LATERAL_IN = 2.5;
 
     /** Shooter exit distance from the pivot along the shot, INCHES (only the HIVE distance uses it). */
     public static double TURRET_EXIT_FORWARD_IN = 0.0;
@@ -149,7 +149,7 @@ public class TurretConstants {
     /** Requested speed per degree of error near the target, 1/SECOND. Higher = snappier settle. */
     public static double TURRET_POS_KP = 16.0; //8, 12 - SAFE START
     /** Feedforward power per DEGREE/SECOND (~1 / free speed). TODO-TUNE. */
-    public static double TURRET_KV = 0.0017;
+    public static double TURRET_KV = 0.0017; 
     /** Power per DEGREE/SECOND of speed error. TODO-TUNE: raise until it tracks, lower if it buzzes. */
     public static double TURRET_KVEL = 0.001; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
     /** Power to overcome friction whenever it is asked to move. TODO-TUNE: just below what starts it moving. */

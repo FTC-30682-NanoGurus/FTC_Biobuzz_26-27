@@ -188,7 +188,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000508, //0.000520
+        pollenKF = 0.000420, //0.000520
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065
@@ -260,13 +260,13 @@ public class BiobuzzRobotConstants {
      * degrees on the hub's 5 V port, over a 180-degree range - plus a margin.
      */
     public static double gateSecPer60Deg = 0.25;
-    public static double gateSettleMarginS = 0.40;
+    public static double gateSettleMarginS = 0; //0.40
 
     /** Time for the gate to swing between these two positions (0..1 over 180 degrees), SECONDS. */
     public static double gateTravelS(double fromPos, double toPos) {
         return Math.abs(toPos - fromPos) * 180.0 / 60.0 * gateSecPer60Deg + gateSettleMarginS;
     }
-
+ 
     /** One auto volley: the gate swinging open (the transfer waits for it), then one cycle. */
     public static double volleyS() {
         return gateTravelS(pollenGateClosedPos, pollenGateOpenPos) + cycleShootingTime;
