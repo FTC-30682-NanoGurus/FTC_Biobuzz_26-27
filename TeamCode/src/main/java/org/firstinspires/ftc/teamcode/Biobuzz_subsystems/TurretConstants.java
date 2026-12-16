@@ -143,17 +143,17 @@ public class TurretConstants {
     // ---- position controller (Turret.update) ----------------------------------------------------
 
     /** Fastest the turret is asked to turn, DEGREES/SECOND (free speed is ~593: 340 rpm / 3.4375). */
-    public static double TURRET_MAX_VEL_DEG_S = 300.0; //400 - SAFE START, raise in steps (see TurretTuningOpMode)
+    public static double TURRET_MAX_VEL_DEG_S = 400.0; //300 - SAFE START, raise in steps (see TurretTuningOpMode)
     /** Braking it plans with near the target, DEGREES/SECOND^2. Lower = gentler, no overshoot. */
-    public static double TURRET_DECEL_DEG_S2 = 900.0; //1500 - SAFE START
+    public static double TURRET_DECEL_DEG_S2 = 1000.0; //900 - SAFE START
     /** Requested speed per degree of error near the target, 1/SECOND. Higher = snappier settle. */
-    public static double TURRET_POS_KP = 16.0; //8, 12 - SAFE START
+    public static double TURRET_POS_KP = 16.0; //16 - SAFE START
     /** Feedforward power per DEGREE/SECOND (~1 / free speed). TODO-TUNE. */
-    public static double TURRET_KV = 0.0017; 
+    public static double TURRET_KV = 0.0019; 
     /** Power per DEGREE/SECOND of speed error. TODO-TUNE: raise until it tracks, lower if it buzzes. */
     public static double TURRET_KVEL = 0.001; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
     /** Power to overcome friction whenever it is asked to move. TODO-TUNE: just below what starts it moving. */
-    public static double TURRET_KS = 0.040;
+    public static double TURRET_KS = 0.044;
     /** Hard cap on turret motor power, also for the left-stick manual mode. SAFE START 0.35, raise last. */
     public static double TURRET_MAX_POWER = 0.8; //1.0
     /** Errors below this are left alone, DEGREES (no buzzing). */

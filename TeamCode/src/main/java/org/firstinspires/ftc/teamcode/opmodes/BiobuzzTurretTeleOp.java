@@ -84,7 +84,11 @@ import org.firstinspires.ftc.teamcode.roadrunner.PoseStorage;
  *
  * GAMEPAD 2 (optional)
  *   A / B / RB / RT / dpad right / dpad up+down ... same as gamepad 1
- *   BACK ................ turret tracking off (motor braked at power 0) / back on;
+ *   BACK ................ turret tracking off -> MANUAL turret / back on;
+ *   Right stick X ....... MANUAL turret (after BACK): left = turret left, right = turret right;
+ *                         let go = turret locked there until the stick moves again;
+ *                         BACK again = tracking back on AND the turret's position becomes the new 0
+ *                         (REZERO_ON_TRACKING_RESUME): jog it to point straight FORWARD first
  *                         with AUTO_ALIGN_ENABLED: chassis auto-align off / back on
  *   X ................... clear the BEAM state: count to 0 and the "blocked" light off
  *
@@ -197,9 +201,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     /** Flip each motor relative to BiobuzzRobotConstants, for this opmode only. Read at INIT. */
     public static boolean
-        REVERSE_INTAKE = false,
-        REVERSE_TRANSFER = false,
-        REVERSE_FLYWHEEL = false;
+            REVERSE_INTAKE = false,
+            REVERSE_TRANSFER = false,
+            REVERSE_FLYWHEEL = false;
 
     // ---- POLLEN counter (proximity of BiobuzzRobotConstants.colorSensor) -------------------------
     public static boolean POLLEN_COUNTER_ENABLED = false;
@@ -270,8 +274,31 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     public static double LIGHT_HOLD_POS = 1.0;
 
     // ---- turret ---------------------------------------------------------------------------------
-    /** Turret tracks our CELL. false = the turret motor just brakes at power 0, like BiobuzzShooterTeleOp. Read live. */
+    /**
+     * Turret tracks our CELL. false = the turret is CODE-LOCKED (position PID) at the angle it was
+     * initialized in at START (turretLockDeg), so it holds that spot instead of coasting at power 0.
+     * Read live (flipping it to false mid-match locks back to the START angle, not the current one).
+     */
     public static boolean TURRET_TRACKING_ENABLED = true;
+    /**
+     * MANUAL TURRET (tracking on, switched off with gamepad2 BACK): gamepad2 RIGHT STICK X jogs the
+     * turret - stick left = turret left, stick right = turret right - at up to GP2_JOG_MAX_DEG_S at full
+     * stick (closed loop: the stick moves the target). Let go and the turret is LOCKED (position hold)
+     * where it is until the stick moves again. Respects the travel limits. Read live.
+     */
+    public static double GP2_JOG_MAX_DEG_S = 90.0;
+    /** Stick below this counts as released (turret locked). */
+    public static double GP2_JOG_DEADBAND = 0.1;
+    /** The jog target never runs further than this ahead of the turret, DEGREES (no swing on release). */
+    public static double GP2_JOG_MAX_LEAD_DEG = 10.0;
+    /**
+     * MID-MATCH RE-ZERO: pressing gamepad2 BACK to leave MANUAL turret (tracking back on) makes the
+     * turret's current position the new 0 = straight FORWARD. So: BACK, jog the turret with the right
+     * stick until it points exactly straight forward, BACK again - re-zeroed without touching it.
+     * Only jog away and back if you just want manual aim: the turret must face FORWARD when BACK
+     * turns tracking back on. false = BACK only switches tracking back on. Read live.
+     */
+    public static boolean REZERO_ON_TRACKING_RESUME = true;
     /** Camera on: corrects the CELL positions and the robot pose. false = odometry + surveyed CELLS only. Read at INIT. */
     public static boolean CAMERA_ENABLED = true;
     /** The gate waits for the turret to be ON TARGET (TurretConstants.AIM_READY_TOLERANCE_DEG). */
@@ -401,6 +428,16 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private final ElapsedTime ejectTimer = new ElapsedTime();
 
     private boolean trackingOffByDriver = false;
+    /**
+     * Turret angle (deg) captured at START - the position the turret was INITIALIZED in. When
+     * TURRET_TRACKING_ENABLED is false the turret is code-locked here (position PID) instead of
+     * being left at power 0. NaN until START (then the brake-at-0 path is used as a fallback).
+     */
+    private double turretLockDeg = Double.NaN;
+    /** Manual-turret (gamepad2 BACK) lock / jog target, DEGREES; NaN = not in manual mode. */
+    private double manualTurretDeg = Double.NaN;
+    /** Last driver re-zero (telemetry), "" = none. */
+    private String turretRezeroNote = "";
     /** Chassis auto-align is aiming this loop (AUTO_ALIGN_ENABLED, RT held, not switched off). */
     private boolean alignActive = false;
     /** This loop's turret aim: unclamped wanted angle (NaN = no target) and the chassis excess. */
@@ -874,6 +911,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
         boolean tracking = (TURRET_TRACKING_ENABLED || SOTM_ENABLED) && !trackingOffByDriver && aligner != null;
         sotmActive = false;
         sotmSol = null;
+        if (tracking || AUTO_ALIGN_ENABLED) manualTurretDeg = Double.NaN;   // manual mode starts fresh each time
         aimWantDeg = Double.NaN;
         aimExcessDeg = 0.0;
         hiveDistanceIn = Double.NaN;
@@ -890,8 +928,39 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             return;
         }
         if (!tracking) {
-            turret.setManualPower(0.0);
-            turret.update();
+            // Turret control while NOT tracking:
+            //  - TURRET_TRACKING_ENABLED false: CODE LOCK - hold the turret at the angle it was
+            //    initialized in (turretLockDeg, captured at START) with the position PID, so it stays
+            //    put against pushes/vibration instead of coasting at power 0.
+            //  - otherwise (driver switched tracking off with gamepad2 BACK): brake at power 0, as before.
+            boolean codeLock = !TURRET_TRACKING_ENABLED && !Double.isNaN(turretLockDeg);
+            boolean manualJog = TURRET_TRACKING_ENABLED && trackingOffByDriver;
+            String jogNote = "";
+            if (manualJog) {
+                // gamepad2 right stick jogs the turret; released = locked where it is.
+                if (Double.isNaN(manualTurretDeg)) manualTurretDeg = turret.getAngleDeg();
+                double stick = -gamepad2.right_stick_x;   // stick LEFT = + = turret LEFT (CCW)
+                double rate = 0.0;
+                if (Math.abs(stick) > GP2_JOG_DEADBAND) {
+                    rate = stick * GP2_JOG_MAX_DEG_S;
+                    double lead = GP2_JOG_MAX_LEAD_DEG, now = turret.getAngleDeg();
+                    manualTurretDeg = Turret.clampAngle(Math.max(now - lead, Math.min(now + lead, manualTurretDeg + rate * dt)));
+                    if (manualTurretDeg >= Turret.maxAngleDeg() || manualTurretDeg <= Turret.minAngleDeg()) rate = 0.0;
+                    jogNote = "MOVING (gamepad2 right stick)";
+                } else {
+                    jogNote = String.format("LOCKED at %.1f deg (gamepad2 right stick moves it)", manualTurretDeg);
+                }
+                turret.setTarget(manualTurretDeg, rate);
+                turret.update();
+            } else if (codeLock) {
+                manualTurretDeg = Double.NaN;
+                turret.setTarget(turretLockDeg, 0.0);
+                turret.update();
+            } else {
+                manualTurretDeg = Double.NaN;
+                turret.setManualPower(0.0);
+                turret.update();
+            }
             // HIVE distance (velocity table, telemetry) with tracking off: the same distance tracking
             // would use (turret exit -> the CELL it would aim at, odometry pose), or with
             // DISTANCE_TO_POINTED_CELL the old distance to the CELL the shooter points at.
@@ -904,7 +973,11 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 hiveDistanceIn = tp == null ? Double.NaN : Turret.exitDistanceIn(pose, tp[0], tp[1]);
                 distanceCell = aligner.targetCellLabel(pose);
             }
-            aimNote = (trackingOffByDriver ? "tracking OFF (gamepad2 BACK)" : "tracking disabled")
+            aimNote = manualJog ? "tracking OFF (gamepad2 BACK) - MANUAL turret: " + jogNote
+                    + (REZERO_ON_TRACKING_RESUME ? "  | BACK = tracking on, HERE becomes the new 0 (point it FORWARD first)" : "")
+                    : codeLock
+                    ? String.format("tracking disabled - turret LOCKED at init %.1f deg (code lock)", turretLockDeg)
+                    : (trackingOffByDriver ? "tracking OFF (gamepad2 BACK)" : "tracking disabled")
                     + " - turret motor braked at power 0";
             return;
         }
@@ -1064,7 +1137,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 : "driving with the left stick")
                 + (assist ? String.format(", chassis turning %.0f deg for the turret", aimExcessDeg) : "")
                 + (alignOn ? (aligner.hasTarget() ? (aligner.onTarget() ? ", ON TARGET" : ", aligning")
-                        : ", no CELL known - heading held") : "");
+                : ", no CELL known - heading held") : "");
 
         double c = Math.cos(h), sn = Math.sin(h);
         HiveAligner.driveRobotVelocity(mecaTank, c * cmdVx + sn * cmdVy, -sn * cmdVx + c * cmdVy, turn);
@@ -1211,7 +1284,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             telemetry.addData("Turret angle", "%.1f deg (travel +-%.0f)", turret.getAngleDeg(), Turret.maxAngleDeg());
             telemetry.addData("Camera", CAMERA_ENABLED ? aligner.cameraState() : "off (odometry + surveyed CELLS)");
             telemetry.addData("Aiming", AUTO_ALIGN_ENABLED ? "CHASSIS AUTO-ALIGN on RT (turret held forward)"
-                    : TURRET_TRACKING_ENABLED ? "turret tracking" : "none (turret braked)");
+                    : TURRET_TRACKING_ENABLED ? "turret tracking" : "none (turret locked at init angle)");
             if (!turret.isHardwareOk()) telemetry.addLine("TURRET MISSING: " + turret.getHardwareFault());
             if (pollen.motor == null) telemetry.addLine("POLLEN FLYWHEEL MISSING: " + pollen.fault);
             if (transfer == null) telemetry.addLine("TRANSFER MOTOR MISSING: '"
@@ -1235,6 +1308,10 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             idle();
         }
         turret.setFloat(false);
+        // The turret is now powered at its INITIALIZED position: capture that angle so the code lock
+        // (TURRET_TRACKING_ENABLED false) can hold it here instead of coasting at power 0.
+        turret.refresh();
+        turretLockDeg = turret.getAngleDeg();
         // Breaks seen during INIT are not pollen loaded in the match - start from 0.
         beamCounter.reset();
         if (isStopRequested()) {
@@ -1295,6 +1372,14 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
             // ---- turret --------------------------------------------------------------------------
             if (gamepad2.back && !prevBack2) {
+                // Leaving MANUAL turret (tracking back on): where the driver jogged it becomes the new 0.
+                if (trackingOffByDriver && TURRET_TRACKING_ENABLED && !AUTO_ALIGN_ENABLED && REZERO_ON_TRACKING_RESUME) {
+                    double oldDeg = turret.getAngleDeg();
+                    turret.rezero();
+                    if (!Double.isNaN(turretLockDeg)) turretLockDeg -= oldDeg;
+                    manualTurretDeg = Double.NaN;
+                    turretRezeroNote = String.format("re-zeroed by the driver (was %.1f deg)", oldDeg);
+                }
                 trackingOffByDriver = !trackingOffByDriver;
             }
             prevBack2 = gamepad2.back;
@@ -1549,6 +1634,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 if (!fastGraph) putFlywheelGraph((k, v) -> telemetry.addData(k, v), transferPower, loopMs);
                 telemetry.addLine("--- TURRET ---");
                 telemetry.addData("Aim", aimNote);
+                if (!turretRezeroNote.isEmpty()) telemetry.addData("Turret zero", turretRezeroNote);
                 if (sotmActive && sotmSol != null) {
                     telemetry.addData("SOTM", "%s  %.0f in/s  lead %.1f in  TOF %.2f s  virtual %.1f in (real %.1f)  tol %.1f deg  it %d",
                             sotmSol.valid ? "VALID" : "HOLD - " + sotmSol.reason, sotmSol.speedInS, sotmSol.leadIn, sotmSol.tofS,

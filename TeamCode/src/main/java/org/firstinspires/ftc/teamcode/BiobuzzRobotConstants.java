@@ -266,7 +266,7 @@ public class BiobuzzRobotConstants {
     public static double gateTravelS(double fromPos, double toPos) {
         return Math.abs(toPos - fromPos) * 180.0 / 60.0 * gateSecPer60Deg + gateSettleMarginS;
     }
- 
+
     /** One auto volley: the gate swinging open (the transfer waits for it), then one cycle. */
     public static double volleyS() {
         return gateTravelS(pollenGateClosedPos, pollenGateOpenPos) + cycleShootingTime;

@@ -366,6 +366,10 @@ public class Turret {
         zeroFromAuto = false;
         keptZero = false;
         angleDeg = 0.0;
+        targetDeg = 0.0;     // the old target was in the old zero's frame
+        trackChosenDeg = 0.0;
+        settled = false;
+        wrapWaiting = false;
         lastPower = Double.NaN;
         clearRunaway();
     }
