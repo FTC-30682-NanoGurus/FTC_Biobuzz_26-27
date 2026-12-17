@@ -42,7 +42,7 @@ public class BiobuzzRobotConstants {
     //public static String interTransfer = "interTransfer";
     public static String flywheels = "flywheels";
     public static double
-        pollenFixedShootingVel = 1280, //Overshooter: 750
+        pollenFixedShootingVel = 1280, // Overshooter: 750
             nectarFixedShootingVel = 1850;
 
     /**
@@ -188,7 +188,7 @@ public class BiobuzzRobotConstants {
 
     /** Pollen: tuned in FlywheelIntakeTestingOpMode. */
     public static double
-        pollenKF = 0.000420, //0.000520
+        pollenKF = 0.000412, //0.000520
         pollenKI = 0,
         pollenKD = 0,
         pollenKpStable = 0.0011, //0.00065

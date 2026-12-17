@@ -60,7 +60,7 @@ public class Turret {
     private boolean keptZero = false;
     private int rawTicks = 0;
     private boolean runawayTripped = false, runawayWatching = false;
-    private double runawayStartErr = 0.0;
+    private double runawayStartErr = 0.0, runawayMinAwaySpeed = 0.0, runawayErrSign = 0.0, runawayLastTarget = 0.0;
     /** Settle hysteresis state (see update). */
     private boolean settled = false;
 
@@ -259,19 +259,33 @@ public class Turret {
         if (angleDeg >= maxAngleDeg() + (manual ? 0.0 : over) && power > 0) power = 0.0;
         if (angleDeg <= minAngleDeg() - (manual ? 0.0 : over) && power < 0) power = 0.0;
 
-        // RUNAWAY GUARD: power pushes toward the target but the turret keeps moving AWAY and the error
-        // has grown TURRET_RUNAWAY_DEG since - the encoder reads the opposite way to the motor (or belongs
-        // to another motor). Cut the power and latch, instead of driving into the cable / hard stop.
+        // RUNAWAY GUARD: power pushes toward the target but the turret SPEEDS UP moving AWAY from it and
+        // the error has grown TURRET_RUNAWAY_DEG - the encoder reads the opposite way to the motor (or
+        // belongs to another motor). Cut the power and latch, instead of driving into the cable / hard
+        // stop. A turret that is only BRAKING after the target jumped to the other side (it slows down
+        // while moving away) never trips it, however far it coasts.
         if (!manual && !runawayTripped && TurretConstants.TURRET_RUNAWAY_GUARD) {
             double err = targetDeg - angleDeg;
+            double awaySpeed = -Math.signum(err) * velocityDegS;
             boolean pushingIn = Math.abs(power) >= 0.05 && Math.signum(power) == Math.signum(err);
-            boolean movingAway = Math.abs(velocityDegS) > 10.0 && Math.signum(velocityDegS) == -Math.signum(err);
-            if (pushingIn && movingAway) {
+            boolean movingAway = awaySpeed > 10.0;
+            // A new watch after the target flips to the other side or jumps: the old speed belongs to
+            // the old target and must not count as "speeding up away" from the new one.
+            boolean targetFlipped = Math.signum(err) != runawayErrSign
+                    || Math.abs(targetDeg - runawayLastTarget) > TurretConstants.TURRET_RUNAWAY_TARGET_JUMP_DEG;
+            runawayErrSign = Math.signum(err);
+            runawayLastTarget = targetDeg;
+            if (pushingIn && movingAway && !targetFlipped) {
                 if (!runawayWatching) {
                     runawayWatching = true;
                     runawayStartErr = Math.abs(err);
-                } else if (Math.abs(err) - runawayStartErr > TurretConstants.TURRET_RUNAWAY_DEG) {
-                    runawayTripped = true;
+                    runawayMinAwaySpeed = awaySpeed;
+                } else {
+                    runawayMinAwaySpeed = Math.min(runawayMinAwaySpeed, awaySpeed);
+                    boolean speedingUp = awaySpeed > runawayMinAwaySpeed + TurretConstants.TURRET_RUNAWAY_SPEEDUP_DEG_S;
+                    if (speedingUp && Math.abs(err) - runawayStartErr > TurretConstants.TURRET_RUNAWAY_DEG) {
+                        runawayTripped = true;
+                    }
                 }
             } else {
                 runawayWatching = false;

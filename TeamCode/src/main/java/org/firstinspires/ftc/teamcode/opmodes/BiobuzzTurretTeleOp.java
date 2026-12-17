@@ -299,6 +299,18 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * turns tracking back on. false = BACK only switches tracking back on. Read live.
      */
     public static boolean REZERO_ON_TRACKING_RESUME = true;
+    /**
+     * A camera pose correction moves the turret's aim at most this fast, DEGREES/SECOND, so the turret
+     * glides onto the corrected aim instead of jumping (and shaking when corrections come quickly).
+     * 0 = jump at once (the old behaviour). Read live.
+     */
+    /**
+     * HIVE tip detection while tracking. false = the turret never switches CELL because of a tip (it
+     * aims at our CELL on the robot's half of the field, by position only), no CELL up / down state,
+     * and the camera keeps measuring while the HIVE swings. true = the old behaviour. Read live.
+     */
+    public static boolean TIP_DETECTION_ENABLED = false;
+    public static double TURRET_FIX_BLEND_DEG_S = 120.0;   // was 20 (too slow)
     /** Camera on: corrects the CELL positions and the robot pose. false = odometry + surveyed CELLS only. Read at INIT. */
     public static boolean CAMERA_ENABLED = true;
     /** The gate waits for the turret to be ON TARGET (TurretConstants.AIM_READY_TOLERANCE_DEG). */
@@ -322,13 +334,13 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * distance-scaled tolerance. NEEDS: ShootOnTheMove.TOF_TABLE measured and the velocity table tuned.
      * Ignored while AUTO_ALIGN_ENABLED or gamepad2 BACK has tracking off. Read live.
      */
-    public static boolean SOTM_ENABLED = false;
+    public static boolean SOTM_ENABLED = true;
     /** SOTM uses the velocity table even with USE_VELOCITY_TABLE false (range compensation needs it). */
     public static boolean SOTM_FORCES_VELOCITY_TABLE = true;
     /** SOTM: the flywheel target keeps following the virtual distance during a volley (not one speed per volley). */
     public static boolean SOTM_FLYWHEEL_FOLLOWS_WHILE_FEEDING = true;
     /** SOTM: the transfer pauses mid-volley while the solution is invalid or the turret is off target. */
-    public static boolean SOTM_PAUSE_FEED_WHEN_INVALID = true;
+    public static boolean SOTM_PAUSE_FEED_WHEN_INVALID = false;
     /** SOTM: once feeding, the aim tolerance is widened by this factor (no chopping on the edge). */
     public static double SOTM_FEEDING_TOLERANCE_SCALE = 1.5;
 
@@ -436,6 +448,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
     private double turretLockDeg = Double.NaN;
     /** Manual-turret (gamepad2 BACK) lock / jog target, DEGREES; NaN = not in manual mode. */
     private double manualTurretDeg = Double.NaN;
+    /** Camera pose fix waiting to be blended into the turret aim, and the part of its aim step still left, DEGREES. */
+    private double[] pendingAimFix = null;
+    private double aimFixOffsetDeg = 0.0;
     /** Last driver re-zero (telemetry), "" = none. */
     private String turretRezeroNote = "";
     /** Chassis auto-align is aiming this loop (AUTO_ALIGN_ENABLED, RT held, not switched off). */
@@ -1006,6 +1021,20 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             desired = Turret.aimAngleDeg(pose, aim[0], aim[1]);
             ff = Turret.aimRateDegS(pose, aim[0], aim[1], vx, vy, aligner.yawRate());
         }
+        // CAMERA FIX BLEND: a pose correction steps the aim angle; feed that step in smoothly instead
+        // (the turret then glides onto the corrected aim instead of jumping / shaking).
+        if (pendingAimFix != null) {
+            Pose2d before = new Pose2d(pose.position.x - pendingAimFix[0], pose.position.y - pendingAimFix[1], pose.heading.toDouble());
+            aimFixOffsetDeg += Turret.normalizeDeg(Turret.aimAngleDeg(before, aim[0], aim[1]) - Turret.aimAngleDeg(pose, aim[0], aim[1]));
+            pendingAimFix = null;
+        }
+        if (TURRET_FIX_BLEND_DEG_S <= 0) {
+            aimFixOffsetDeg = 0.0;
+        } else {
+            double step = TURRET_FIX_BLEND_DEG_S * dt;
+            aimFixOffsetDeg = Math.abs(aimFixOffsetDeg) <= step ? 0.0 : aimFixOffsetDeg - Math.copySign(step, aimFixOffsetDeg);
+        }
+        desired += aimFixOffsetDeg;
         turret.track(desired, ff);
         turret.update();
         double want = turret.getTrackChosenDeg();
@@ -1358,9 +1387,11 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             PoseVelocity2d velRobot = mecaTank.getMeasuredRobotVelocity();
             sotm.updateVelocity(nowNanos, pose, velRobot);
             aligner.setHoldPose(shootHeld);
+            aligner.setTipDetection(TIP_DETECTION_ENABLED);
             aligner.update(nowNanos, pose, velRobot, dt);
             double[] fix = aligner.takePoseCorrection();
             if (fix != null) {
+                pendingAimFix = fix;   // updateTurret blends the aim jump this causes (TURRET_FIX_BLEND_DEG_S)
                 pose = new Pose2d(pose.position.x + fix[0], pose.position.y + fix[1], pose.heading.toDouble());
                 mecaTank.setPoseEstimate(pose);
                 if (shotHoldActive && holdPose != null) {

@@ -81,7 +81,8 @@ import java.util.concurrent.TimeUnit;
  * for blue this is the real field turned 180 degrees and every auto path works unchanged.
  * {@link Side#LEFT} is the CELL on our drivers' left, {@link Side#RIGHT} the one on their right
  * (the one that starts UP for both alliances). Red: LEFT = IDs 30-33 (side opposite the audience),
- * RIGHT = 34-37 (audience side). Blue: LEFT = 38-41 (audience side), RIGHT = 42-45.
+ * RIGHT = 34-37 (audience side). Blue (checked on the field 2026-12-16): LEFT = 42-45 (field x &gt; 0,
+ * TurretConstants.BLUE_LEFT_*), RIGHT = 38-41 (field x &lt; 0, BLUE_RIGHT_*) - red turned 180 degrees.
  *
  * Everything degrades safely: no camera, no frames or a missing config entry all just mean "no
  * evidence", and the autos then follow their original plan.
@@ -273,12 +274,12 @@ public class HiveWatcher {
      */
     public void setAlliance(boolean red) {
         this.red = red;
-        left = new Track(red ? "LEFT CELL (30-33)" : "LEFT CELL (38-41)", red ? 30 : 38);
-        right = new Track(red ? "RIGHT CELL (34-37)" : "RIGHT CELL (42-45)", red ? 34 : 42);
-        left.cellX = red ? TurretConstants.RED_LEFT_X_IN : -TurretConstants.BLUE_RIGHT_X_IN;
-        left.cellY = red ? TurretConstants.RED_LEFT_Y_IN : -TurretConstants.BLUE_RIGHT_Y_IN;
-        right.cellX = red ? TurretConstants.RED_RIGHT_X_IN : -TurretConstants.BLUE_LEFT_X_IN;
-        right.cellY = red ? TurretConstants.RED_RIGHT_Y_IN : -TurretConstants.BLUE_LEFT_Y_IN;
+        left = new Track(red ? "LEFT CELL (30-33)" : "LEFT CELL (42-45)", red ? 30 : 42);
+        right = new Track(red ? "RIGHT CELL (34-37)" : "RIGHT CELL (38-41)", red ? 34 : 38);
+        left.cellX = red ? TurretConstants.RED_LEFT_X_IN : -TurretConstants.BLUE_LEFT_X_IN;
+        left.cellY = red ? TurretConstants.RED_LEFT_Y_IN : -TurretConstants.BLUE_LEFT_Y_IN;
+        right.cellX = red ? TurretConstants.RED_RIGHT_X_IN : -TurretConstants.BLUE_RIGHT_X_IN;
+        right.cellY = red ? TurretConstants.RED_RIGHT_Y_IN : -TurretConstants.BLUE_RIGHT_Y_IN;
         lastOtherAllianceNanos = 0;
         events.clear();
     }

@@ -100,6 +100,10 @@ public class TurretConstants {
     public static boolean TURRET_RUNAWAY_GUARD = true;
     /** ...once the error has grown this much, DEGREES, while pushed toward the target. */
     public static double TURRET_RUNAWAY_DEG = 15.0;
+    /** ...and only while it SPEEDS UP away by more than this, DEGREES/SECOND (braking never trips it). */
+    public static double TURRET_RUNAWAY_SPEEDUP_DEG_S = 40.0;
+    /** A target step bigger than this in one loop, DEGREES, restarts the runaway watch (new target, not a runaway). */
+    public static double TURRET_RUNAWAY_TARGET_JUMP_DEG = 3.0;
 
     /** Past a limit by more than this, DEGREES, the motor is never pushed further out. */
     public static double TURRET_LIMIT_OVERSHOOT_DEG = 3.0;
@@ -149,7 +153,7 @@ public class TurretConstants {
     /** Requested speed per degree of error near the target, 1/SECOND. Higher = snappier settle. */
     public static double TURRET_POS_KP = 16.0; //16 - SAFE START
     /** Feedforward power per DEGREE/SECOND (~1 / free speed). TODO-TUNE. */
-    public static double TURRET_KV = 0.0019; 
+    public static double TURRET_KV = 0.0019;
     /** Power per DEGREE/SECOND of speed error. TODO-TUNE: raise until it tracks, lower if it buzzes. */
     public static double TURRET_KVEL = 0.001; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
     /** Power to overcome friction whenever it is asked to move. TODO-TUNE: just below what starts it moving. */
@@ -333,7 +337,7 @@ public class TurretConstants {
      * CHANGE THIS higher for fewer, better detections; lower to keep aiming through occlusion at
      * the cost of accepting worse pose data.
      */
-    public static double MIN_PERCENT_CLUSTER_FOUND = 40.0;
+    public static double MIN_PERCENT_CLUSTER_FOUND = 30.0;
 
     /**
      * A CELL is scorable (its opening faces up) iff {@code abs(ftcPose.roll) <} this, DEGREES.
@@ -438,9 +442,11 @@ public class TurretConstants {
     public static double RED_RIGHT_Y_IN  = -19.277;
     public static double RED_LEFT_X_IN   = -10.998;
     public static double RED_LEFT_Y_IN   = -19.297;
-    public static double BLUE_LEFT_X_IN  = -12.248;
+    // BLUE (checked on the field 2026-12-16): LEFT = tags 42-45 at x > 0, RIGHT = tags 38-41 at x < 0
+    // (red turned 180 degrees; LEFT/RIGHT = blue drivers' left/right). Was swapped before.
+    public static double BLUE_LEFT_X_IN  = 13.268; //-12.248
     public static double BLUE_LEFT_Y_IN  =  19.277;
-    public static double BLUE_RIGHT_X_IN =  13.268;
+    public static double BLUE_RIGHT_X_IN =  -12.248; //13.268
     public static double BLUE_RIGHT_Y_IN =  19.277;
 
     /**

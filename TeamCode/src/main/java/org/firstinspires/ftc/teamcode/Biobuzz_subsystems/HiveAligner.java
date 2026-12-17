@@ -95,9 +95,16 @@ public class HiveAligner {
      * (guessed) start pose the first fix is taken whatever its size. Never while shooting.
      */
     public static boolean RELOCALIZE_ENABLED = true;
-    public static double RELOCALIZE_THRESHOLD_IN = 1.0;
-    public static double RELOCALIZE_MAX_SIGMA_IN = 1.0;
-    public static int RELOCALIZE_MIN_FRAMES = 5;
+    /**
+     * After the first fix, the camera only moves the pose when odometry is off by MORE than this,
+     * INCHES - small differences (mostly camera noise) are ignored and odometry is trusted, so the
+     * turret aim does not keep shifting. A big error (a hit, wheel slip) is still corrected.
+     */
+    public static double RELOCALIZE_THRESHOLD_IN = 8.0;   // was 1.0
+    /** true = the camera corrects the pose ONCE (its first fix) and never again; odometry only after that. */
+    public static boolean RELOCALIZE_ONCE = false;
+    public static double RELOCALIZE_MAX_SIGMA_IN = 2.0;
+    public static int RELOCALIZE_MIN_FRAMES = 2;
     /** Aim point minus tag-cluster centre, INCHES, away from the HIVE centre / toward our wall. */
     public static double AIM_OFFSET_OUTWARD_IN = 0.0;
     public static double AIM_OFFSET_TOWARD_ALLIANCE_IN = 0.0;
@@ -171,8 +178,8 @@ public class HiveAligner {
      * than RELOCALIZE_MAX_TURN_DEG_S. Odometry carries the pose while driving; the camera corrects it
      * when the robot is (nearly) still, where its frames are sharp and their timing does not matter.
      */
-    public static double RELOCALIZE_MAX_SPEED_IN_S = 30.0;
-    public static double RELOCALIZE_MAX_TURN_DEG_S = 90.0;
+    public static double RELOCALIZE_MAX_SPEED_IN_S = 60.0;
+    public static double RELOCALIZE_MAX_TURN_DEG_S = 120.0;
     /**
      * HIVE motion (a tip): each tag's height is followed with a fast and a slow filter; when they
      * differ by more than HIVE_MOTION_IN the CELL is MOVING, and its frames neither update its
@@ -180,7 +187,7 @@ public class HiveAligner {
      * ~15 in up or down over 2.5-5 s, so it shows here well before the CELL reads as flipped.
      */
     public static double HIVE_MOTION_IN = 1.0;
-    public static double HIVE_SETTLE_S = 0.5;
+    public static double HIVE_SETTLE_S = 0.3;
     public static double HEIGHT_FAST_ALPHA = 0.5;
     public static double HEIGHT_SLOW_ALPHA = 0.05;
 
@@ -195,8 +202,8 @@ public class HiveAligner {
     public static double BEARING_SIGMA_DEG = 0.4;
     public static double LATERAL_SIGMA_MIN_IN = 0.25;
     public static double PARTIAL_CLUSTER_SIGMA_IN = 1.5;
-    public static double PROCESS_NOISE_IN = 0.3;
-    public static double PRIOR_SIGMA_IN = 3.0;
+    public static double PROCESS_NOISE_IN = 1.5; //0.3
+    public static double PRIOR_SIGMA_IN = 5.0; //3.0
     public static double GATE_CHI2 = 13.8;
     public static int RESET_AFTER_REJECTS = 15;
     public static double MAX_MEASUREMENT_RANGE_IN = 144.0;
@@ -319,6 +326,15 @@ public class HiveAligner {
     private Launcher launcher = Launcher.POLLEN;
     /** The field pose is only a guess (default start pose): the first camera fix is always taken. */
     private boolean poseIsGuess = false;
+    /**
+     * Tip detection on (default): each CELL's up / down state is followed, the aim switches CELL on a
+     * confirmed tip, and frames from a moving (tipping) HIVE are not measured. Off: no up / down
+     * state, no switch on a tip (the CELL is chosen by side / distance only) and no HIVE-motion
+     * pause. An upside-down CELL's tags are still never measured (their layout is different).
+     */
+    private boolean tipDetection = true;
+    /** Camera pose fixes taken this opmode. */
+    private int fixCount = 0;
     /** A pose correction the caller has not applied yet, field INCHES, or null. */
     private double[] pendingCorrection = null;
     private String lastFix = "none";
@@ -366,6 +382,23 @@ public class HiveAligner {
     }
 
     /** Picks which alliance's two CELLS to track. Forgets anything learned about the other set. */
+    /** Turns tip detection on / off (see tipDetection). Cheap: call every loop if you like. */
+    public void setTipDetection(boolean on) {
+        if (on == tipDetection) return;
+        tipDetection = on;
+        for (Cell c : cells) {
+            c.state = CellState.UNKNOWN;
+            c.pending = CellState.UNKNOWN;
+            c.pendingFrames = 0;
+            c.moving = false;
+            c.movingUntilNanos = 0;
+        }
+    }
+
+    public boolean tipDetection() {
+        return tipDetection;
+    }
+
     public void setAlliance(boolean red) {
         if (cells != null && red == this.red) return;
         this.red = red;
@@ -603,7 +636,7 @@ public class HiveAligner {
             if (want == null && turretCell != null) {
                 want = turretCell;
                 Cell other = turretCell == cells[0] ? cells[1] : cells[0];
-                if (AUTO_RETARGET_ON_TIP && other.hasEstimate && effectiveState(turretCell, other) == CellState.DOWN) {
+                if (tipDetection && AUTO_RETARGET_ON_TIP && other.hasEstimate && effectiveState(turretCell, other) == CellState.DOWN) {
                     want = other;
                 }
             }
@@ -724,7 +757,7 @@ public class HiveAligner {
     }
 
     private void retargetIfTipped() {
-        if (!AUTO_RETARGET_ON_TIP || target == null) return;
+        if (!tipDetection || !AUTO_RETARGET_ON_TIP || target == null) return;
         Cell other = target == cells[0] ? cells[1] : cells[0];
         if (other.hasEstimate && effectiveState(target, other) == CellState.DOWN) {
             target = other;
@@ -784,7 +817,7 @@ public class HiveAligner {
         for (Cell c : cells) {
             if (c.n == 0) continue;
             c.lastSeenNanos = frameNanos;
-            debounce(c, c.upright >= c.inverted ? CellState.UP : CellState.DOWN);
+            if (tipDetection) debounce(c, c.upright >= c.inverted ? CellState.UP : CellState.DOWN);
             if (c.inverted > c.upright) {
                 c.lastResult = "upside down - not measured";
                 continue;
@@ -801,7 +834,7 @@ public class HiveAligner {
                 c.lastResult = "driving too fast (blur)";
                 continue;
             }
-            if (hiveMoving(c, frameNanos)) {
+            if (tipDetection && hiveMoving(c, frameNanos)) {
                 c.goodFrames = 0;
                 c.lastResult = "HIVE moving - not measured";
                 continue;
@@ -845,6 +878,7 @@ public class HiveAligner {
      */
     private void relocalize(Cell c) {
         if (!RELOCALIZE_ENABLED || !fieldReferenced || engaged || holdPose || pendingCorrection != null) return;
+        if (RELOCALIZE_ONCE && fixCount > 0) return;
         if (c.goodFrames < RELOCALIZE_MIN_FRAMES || c.sigmaIn() > RELOCALIZE_MAX_SIGMA_IN) return;
         double sx = c.surveyX + c.sideSign * AIM_OFFSET_OUTWARD_IN;
         double sy = c.surveyY + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN;
@@ -864,6 +898,7 @@ public class HiveAligner {
         }
         pendingCorrection = new double[]{dx, dy};
         poseIsGuess = false;
+        fixCount++;
         lastFix = String.format("moved %.1f in (%+.1f, %+.1f) from %s", d, dx, dy, c.label);
         lastEvent = "POSE CORRECTED " + lastFix;
     }
