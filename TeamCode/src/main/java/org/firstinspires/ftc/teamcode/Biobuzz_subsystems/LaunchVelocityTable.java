@@ -51,13 +51,13 @@ public class LaunchVelocityTable {
      * ball consistently lands in the CELL, and record the velocity that works. Add more rows
      * wherever the curve bends - near-range rows matter more than far ones because the velocity
      * changes fastest there.
-     */ 
+     */
     public LaunchVelocityTable() {
         add(20.0, 1240.0);  // TODO: TUNE close range
-        add(27.0, 1270.0);  // TODO: TUNE mid range
-        add(34.0, 1300.0);// TODO: TUNE long range
-        add(52.0, 1360.0);
-        add(80.0, 1380.0);  // TODO: TUNE max range
+        add(27.0, 1290.0);  // TODO: TUNE mid range
+        add(34.0, 1310.0);// TODO: TUNE long range
+        add(52.0, 1420.0);
+        add(80.0, 1450.0);  // TODO: TUNE max range
     }
     /**
      * Adds or replaces one measured point.

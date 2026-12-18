@@ -139,7 +139,7 @@ public class TurretConstants {
      * Sideways offset of the shot line from the pivot, INCHES, + = LEFT of the barrel direction
      * (0 = the ball leaves straight over the pivot). TODO-MEASURE. A miss that grows when close.
      */
-    public static double TURRET_SHOT_LATERAL_IN = 2.5;
+    public static double TURRET_SHOT_LATERAL_IN = 0; //2.5
 
     /** Shooter exit distance from the pivot along the shot, INCHES (only the HIVE distance uses it). */
     public static double TURRET_EXIT_FORWARD_IN = 0.0;

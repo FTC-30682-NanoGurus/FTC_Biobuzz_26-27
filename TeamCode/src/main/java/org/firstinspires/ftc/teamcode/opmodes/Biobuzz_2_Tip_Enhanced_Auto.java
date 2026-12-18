@@ -52,7 +52,6 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
     public static double PRELOAD_GATE_SPEED_FRACTION = 0.9;
     public static double FLOWER_CONTACT_VEL = 18;
     public static double FLOWER_CONTACT_ZONE_IN = 5;
-    public static double FLOWER_TWO_APPROACH_IN = 10.0;
     public static double LAG_ALLOWANCE_S = 0.15;
     public static double BUDGET_SLACK_S = 0.1;
     public static double preLoadVel = 780;
@@ -78,13 +77,12 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
         Pose2d flowerOne = new Pose2d(-57, -26.1, Math.toRadians(180));
         Pose2d flowerOneStaging = HiveAutoKit.flowerStaging(flowerOne);
         Vector2d flowerOneOut = new Vector2d(-47, -26.1);
-        Vector2d flowerOneBack = new Vector2d(-49, -26.1);
         Pose2d flowerTwo = new Pose2d(22, -57, Math.toRadians(-90));
-        Pose2d flowerTwoStaging = approach(flowerTwo, -90, FLOWER_TWO_APPROACH_IN);
+        Vector2d flowerTwoTurn = new Vector2d(flowerTwo.position.x, -41);
         Vector2d flowerTwoOut = new Vector2d(22, -49);
         Vector2d shotRunStart = new Vector2d(-2, -37.5);
         Vector2d shotRunEnd = new Vector2d(-29, -37);
-        Pose2d flowerTwoShot = new Pose2d(-54, -38, Math.toRadians(9));
+        Pose2d flowerTwoShot = new Pose2d(-51, -38, Math.toRadians(8));
         Pose2d parkPose = new Pose2d(-51, -58, Math.toRadians(270));
 
         VelConstraint vel = fast.vel();
@@ -140,11 +138,13 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
 
         Action flowerOneToFlowerTwo = fast.pivotChain(flowerOne, EndMode.SOFT)
                 .then(fast.actionBuilder(flowerOne, EndMode.NONE)
-                        .setTangent(Math.toRadians(0))
-                        .splineToConstantHeading(flowerOneBack, Math.toRadians(0), vel, accel)
-                        .splineToSplineHeading(new Pose2d(-17.5, -40, Math.toRadians(170)), Math.toRadians(0), vel, accel)
-                        .splineToSplineHeading(new Pose2d(6, -40, Math.toRadians(196)), Math.toRadians(0), vel, accel)
-                        .splineToSplineHeading(flowerTwoStaging, Math.toRadians(-90), vel, accel)
+                        .setReversed(true)
+                        .splineTo(new Vector2d(-10, -38), Math.toRadians(0), vel, accel)
+                        .splineTo(new Vector2d(-5, -38), Math.toRadians(0), vel, accel)
+                        .splineTo(flowerTwoTurn, Math.toRadians(-1), vel, accel)
+                        .build())
+                .then(fast.actionBuilder(new Pose2d(flowerTwoTurn, Math.toRadians(-90)), EndMode.NONE)
+                        .setTangent(Math.toRadians(-90))
                         .splineToConstantHeading(flowerTwo.position, Math.toRadians(-90), flowerTwoVelLimit, accel)
                         .build())
                 .build();
@@ -170,12 +170,12 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
                         .build())
                 .build();
 
-        Pose2d parkSide = new Pose2d(-56.5, -54, Math.toRadians(80));
-        Vector2d parkPush = new Vector2d(-49.5, -54);
+        Pose2d parkSide = new Pose2d(-56.5, -57, Math.toRadians(90));
+        Vector2d parkPush = new Vector2d(-48, -57);
         Action flowerTwoShotToPark = fast.pivotChain(flowerTwoShot, EndMode.NONE)
                 .then(fast.actionBuilder(flowerTwoShot, EndMode.NONE)
-                        .setTangent(Math.toRadians(-115))
-                        .splineToSplineHeading(parkSide, Math.toRadians(-30), vel, accel)
+                        .setTangent(Math.toRadians(-127))
+                        .splineToSplineHeading(parkSide, Math.toRadians(0), vel, accel)
                         .splineToConstantHeading(parkPush, Math.toRadians(0), vel, accel)
                         .build())
                 .build();
@@ -367,11 +367,6 @@ public class Biobuzz_2_Tip_Enhanced_Auto extends NGAutoOpMode {
     private static double distance(Pose2d pose, Side side) {
         Vector2d o = HiveAutoKit.opening(side);
         return Turret.exitDistanceIn(pose, o.x, o.y);
-    }
-
-    private static Pose2d approach(Pose2d end, double tangentDeg, double distance) {
-        double t = Math.toRadians(tangentDeg);
-        return new Pose2d(end.position.x - distance * Math.cos(t), end.position.y - distance * Math.sin(t), end.heading.toDouble());
     }
 
     private static boolean near(Pose2d p, Pose2d target, double distance) {

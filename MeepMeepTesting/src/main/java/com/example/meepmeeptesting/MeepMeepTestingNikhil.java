@@ -96,10 +96,10 @@ public class MeepMeepTestingNikhil {
     // Which bottom-FLOWER choice to draw (the robot picks it at run time from the time left):
     //   0 = no time: park from FLOWER 1
     //   1 = intake the bottom FLOWER, then park holding it for TeleOp
-    //   2 = intake the bottom FLOWER, back out past the HIVE, stop at (-54,-38) for the assurance
-    //       volley at the rear (LEFT) CELL (~45 in), then curve down the left of the LOADING ZONE and
+    //   2 = intake the bottom FLOWER, back out past the HIVE, stop at (-51,-38) for the assurance
+    //       volley at the rear (LEFT) CELL (~43 in), then curve down the left of the LOADING ZONE and
     //       strafe right into it, pushing a partner parked there
-    // The longer shot + strafe-push park legs are paid for by the continuous FLOWER 1 -> FLOWER 2 route (~0.3 s each way).
+    // FLOWER 1 -> FLOWER 2 drives backward with one pivot (fastest found); the flat strafe-push park costs ~0.2 s.
     static final int ENHANCED_F2 = 2;
     // Biobuzz_2_Tip_Enhanced_Auto: START_Y, INTAKE_ANGLE_DEG, SHAKE_STRAFE_IN, SHAKE_IN, SHAKE_MOVES.
     static final double ENHANCED_START_Y = -33;   // back edge on the tile seam 24 in below center, side on the wall
@@ -1211,7 +1211,6 @@ public class MeepMeepTestingNikhil {
             Pose2d eFlowerOne = new Pose2d(-57, -26.1, Math.toRadians(180));
             Pose2d eStaging = flowerStaging(eFlowerOne);
             Pose2d eFlowerTwo = new Pose2d(22, -57, Math.toRadians(-90));
-            Pose2d eFlowerTwoStaging = enhancedApproach(eFlowerTwo, -90, 10);
             Vector2d eFlowerOneOut = new Vector2d(-47, -26.1), eFlowerTwoOut = new Vector2d(22, -49);
             Pose2d ePark = new Pose2d(-51, -58, Math.toRadians(270));
             VelConstraint eVel = enhancedVel();
@@ -1245,32 +1244,33 @@ public class MeepMeepTestingNikhil {
                                 .splineTo(ePark.position, Math.toRadians(-90), eVel, eAccel)), null)
                         .build()));
             } else {
-                e.add(enhancedChainAction(enhancedChain(eFlowerOne)   // flowerOneToFlowerTwo: one continuous move - 8 in straight
-                        .then(enhancedPath(eFlowerOne, b -> b.setTangent(Math.toRadians(0))   // back (ramp clear), curve down to an exact
-                                .splineToConstantHeading(new Vector2d(-49, -26.1), Math.toRadians(0), eVel, eAccel)   // straight past the
-                                .splineToSplineHeading(new Pose2d(-17.5, -40, Math.toRadians(170)), Math.toRadians(0), eVel, eAccel)   // HIVE at y -40
-                                .splineToSplineHeading(new Pose2d(6, -40, Math.toRadians(196)), Math.toRadians(0), eVel, eAccel)   // turning on the
-                                .splineToSplineHeading(eFlowerTwoStaging, Math.toRadians(-90), eVel, eAccel)   // way, curve down into
-                                .splineToConstantHeading(eFlowerTwo.position, Math.toRadians(-90), eFlowerTwoVel, eAccel)), null)   // FLOWER 2
+                Vector2d eFlowerTwoTurn = new Vector2d(22, -41);
+                e.add(enhancedChainAction(enhancedChain(eFlowerOne)   // flowerOneToFlowerTwo: drive BACKWARD the whole way (straight
+                        .then(enhancedPath(eFlowerOne, b -> b.setReversed(true)   // out of FLOWER 1, under the HIVE at y -38),
+                                .splineTo(new Vector2d(-10, -38), Math.toRadians(0), eVel, eAccel)   // one snap pivot above FLOWER 2,
+                                .splineTo(new Vector2d(-5, -38), Math.toRadians(0), eVel, eAccel)   // then straight in forward
+                                .splineTo(eFlowerTwoTurn, Math.toRadians(-1), eVel, eAccel)), null)
+                        .then(enhancedPath(new Pose2d(eFlowerTwoTurn, Math.toRadians(-90)), b -> b.setTangent(Math.toRadians(-90))
+                                .splineToConstantHeading(eFlowerTwo.position, Math.toRadians(-90), eFlowerTwoVel, eAccel)), null)
                         .build()));
                 e.add(new SleepAction(FLOWER_COLLECT_TIME));   // collect (no shot at the FLOWER: no line into the up CELL from there)
                 if (ENHANCED_F2 == 2) {
                     Vector2d eShotRunStart = new Vector2d(-2, -37.5), eShotRunEnd = new Vector2d(-29, -37);
                     double eShotRunDir = Math.atan2(eShotRunEnd.y - eShotRunStart.y, eShotRunEnd.x - eShotRunStart.x);
-                    Pose2d eFlowerTwoShot = new Pose2d(-54, -38, Math.toRadians(9));
+                    Pose2d eFlowerTwoShot = new Pose2d(-51, -38, Math.toRadians(8));
                     e.add(enhancedChainAction(enhancedChain(eFlowerTwo)   // flowerTwoToShot: straight back until the ramp is clear,
                             .then(enhancedPath(eFlowerTwo, b -> b.setReversed(true)   // backward arc, exact straight past the HIVE
                                     .splineTo(eFlowerTwoOut, Math.toRadians(90), eVel, eAccel)   // (4.7 in clear, 2 in higher than before so
                                     .splineTo(eShotRunStart, eShotRunDir, eVel, eAccel)   // farther from the partner), then up-left to
                                     .splineTo(eShotRunEnd, eShotRunDir, eVel, eAccel)   // the shot, SOFT stop
-                                    .splineTo(eFlowerTwoShot.position, Math.toRadians(189), eVel, eAccel)), null)
+                                    .splineTo(eFlowerTwoShot.position, Math.toRadians(188), eVel, eAccel)), null)
                             .build()));
-                    e.add(new SleepAction(ENHANCED_CONVERGE_S + CYCLE_SHOOTING_TIME));   // assurance volley at the rear (LEFT) CELL, ~45 in, gate pre-opened
+                    e.add(new SleepAction(ENHANCED_CONVERGE_S + CYCLE_SHOOTING_TIME));   // assurance volley at the rear (LEFT) CELL, ~43 in, gate pre-opened
                     e.add(enhancedChainAction(enhancedChain(eFlowerTwoShot)   // flowerTwoShotToPark: curve down the LEFT side of the
-                            .then(enhancedPath(eFlowerTwoShot, b -> b.setTangent(Math.toRadians(-115))   // LOADING ZONE (turning to 80 deg,
-                                    .splineToSplineHeading(new Pose2d(-56.5, -54, Math.toRadians(80)), Math.toRadians(-30), eVel, eAccel)   // ~1 in
-                                    .splineToConstantHeading(new Vector2d(-49.5, -54), Math.toRadians(0), eVel, eAccel)), null)   // clear of
-                            .build()));   // the partner), then strafe right at ~23 in/s: the side pushes the partner ~6 in
+                            .then(enhancedPath(eFlowerTwoShot, b -> b.setTangent(Math.toRadians(-127))   // LOADING ZONE, ~1 in clear of the
+                                    .splineToSplineHeading(new Pose2d(-56.5, -57, Math.toRadians(90)), Math.toRadians(0), eVel, eAccel)   // partner,
+                                    .splineToConstantHeading(new Vector2d(-48, -57), Math.toRadians(0), eVel, eAccel)), null)   // facing 90 deg,
+                            .build()));   // then strafe straight right (heading held at 90): pushes the partner ~7.5 in, ends 5 in inside the zone
                 } else {
                     e.add(enhancedChainAction(enhancedChain(eFlowerTwo)   // flowerTwoToPark (intake only, no stop)
                             .then(enhancedPath(eFlowerTwo, b -> b.setReversed(true)

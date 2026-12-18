@@ -231,8 +231,8 @@ public class BiobuzzRobotConstants {
      * (Intake2_0.collectToGate / collectFromFlower / feedPollen).
      */
     public static double
-        TRANSFER_INTAKE_POWER = 0.27, //0.22
-        TRANSFER_FEED_POWER = 1.0;
+        TRANSFER_INTAKE_POWER = 0.30, //0.27
+        TRANSFER_FEED_POWER = 0.80; 
 
     /**
      * Standard time to shoot one complete cycle (4 pollen) in every auto, SECONDS: how long each
