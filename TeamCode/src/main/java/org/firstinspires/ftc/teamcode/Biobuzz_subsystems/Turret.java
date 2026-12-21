@@ -48,12 +48,27 @@ public class Turret {
 
     private final Telemetry telemetry;
     private DcMotorEx motor;
+    /** The motor port the angle is read from: the turret motor itself, or the Through Bore's port. */
+    private DcMotorEx encoder;
+    /** true = the encoder is another port's input: never reset it, keep the zero in software. */
+    private boolean separateEncoderPort = false;
+    /** Software zero for a separate encoder port, RAW ticks (static: an auto's zero carries into the teleop). */
+    private static int encoderZeroTicks = 0;
+    /** Overflow-corrected velocity (the hub reports velocity as 16 bits; the Through Bore exceeds that). */
+    private int lastPosTicks = 0;
+    private long lastPosNs = 0;
     private String hardwareFault = "";
 
     private double targetDeg = 0.0;
     private double ffDegS = 0.0;
     private boolean lastCommandClamped = false;
     private double angleDeg = 0.0, velocityDegS = 0.0;
+    /**
+     * The latest turret reading, for the CAMERA ON THE TURRET (HiveAligner / HiveWatcher read it to
+     * know where the camera points at each frame, with no wiring in the opmodes). Static: one turret.
+     */
+    private static volatile double publishedAngleDeg = 0.0, publishedRateDegS = 0.0;
+    private static volatile long publishedNs = 0;
     private double lastPower = Double.NaN;
     private boolean manual = false;
     private double manualPower = 0.0;
@@ -75,8 +90,15 @@ public class Turret {
             motor.setDirection(TurretConstants.TURRET_MOTOR_REVERSED
                     ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
             motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            encoder = motor;
+            String port = TurretConstants.TURRET_THROUGH_BORE_PORT_NAME;
+            if (TurretConstants.TURRET_USE_THROUGH_BORE && port != null && !port.trim().isEmpty()
+                    && !port.trim().equals(TurretConstants.TURRET_MOTOR_NAME)) {
+                encoder = hardwareMap.get(DcMotorEx.class, port.trim());
+                separateEncoderPort = true;
+            }
             if (rezero || !zeroedThisSession || !zeroFromAuto) {
-                motor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+                resetEncoderHere();
                 zeroedThisSession = true;
                 zeroFromAuto = false;
             } else {
@@ -87,7 +109,9 @@ public class Turret {
             lastPower = 0.0;
         } catch (Exception e) {
             motor = null;
-            hardwareFault = "'" + TurretConstants.TURRET_MOTOR_NAME + "' not found: " + e.getMessage();
+            encoder = null;
+            hardwareFault = "turret motor '" + TurretConstants.TURRET_MOTOR_NAME + "' or encoder port '"
+                    + TurretConstants.TURRET_THROUGH_BORE_PORT_NAME + "' not found: " + e.getMessage();
             if (telemetry != null) telemetry.addLine("TURRET: " + hardwareFault);
         }
     }
@@ -109,9 +133,23 @@ public class Turret {
     // Limits and units - all derived live from TurretConstants
     // =============================================================================================
 
-    /** Encoder ticks per turret DEGREE: motor ticks/rev x gear ratio / 360. */
+    /** Encoder ticks per turret DEGREE: Through Bore (8192 x 220/33 / 360) or motor (537.6 x 220/64 / 360). */
     public static double ticksPerDeg() {
+        if (TurretConstants.TURRET_USE_THROUGH_BORE) {
+            return TurretConstants.TURRET_THROUGH_BORE_TICKS_PER_REV * TurretConstants.TURRET_THROUGH_BORE_GEAR_RATIO / 360.0;
+        }
         return TurretConstants.TURRET_MOTOR_TICKS_PER_REV * TurretConstants.TURRET_GEAR_RATIO / 360.0;
+    }
+
+    /** Zero the angle here: hardware reset on the turret motor's own port, software zero on another port. */
+    private void resetEncoderHere() {
+        if (separateEncoderPort) {
+            encoderZeroTicks = encoder.getCurrentPosition();
+        } else {
+            motor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+            motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        }
+        lastPosNs = 0;
     }
 
     public static double maxAngleDeg() {
@@ -125,6 +163,67 @@ public class Turret {
     /** Clamps an angle to the travel limits, DEGREES. */
     public static double clampAngle(double deg) {
         return Math.max(minAngleDeg(), Math.min(maxAngleDeg(), deg));
+    }
+
+    /**
+     * Turret angle at time t (nanoTime), DEGREES, extrapolated from the latest reading; 0 (facing
+     * forward) if no turret has been read in the last 0.5 s (no turret in this opmode).
+     */
+    public static double publishedAngleDeg(long t) {
+        long ns = publishedNs;
+        if (ns == 0 || Math.abs(t - ns) > 500_000_000L) return 0.0;
+        double ahead = Math.max(-0.1, Math.min(0.1, (t - ns) / 1e9));
+        return publishedAngleDeg + publishedRateDegS * ahead;
+    }
+
+    /** Turret speed, DEGREES/SECOND, from the latest reading; 0 if none recent. */
+    public static double publishedRateDegS(long t) {
+        long ns = publishedNs;
+        if (ns == 0 || Math.abs(t - ns) > 500_000_000L) return 0.0;
+        return publishedRateDegS;
+    }
+
+    // ---- camera geometry (chassis- or TURRET-mounted camera, TurretConstants.CAMERA_ON_TURRET) ----
+
+    /**
+     * SDK ftcPose (x right, y out of the lens, z up) to the MOUNT frame {forward, left, up}: the
+     * camera's pitch / roll / yaw undone, no position added. Yaw is relative to the BARREL when the
+     * camera is on the turret, to robot forward when it is on the chassis.
+     */
+    public static double[] cameraToMount(double xRight, double yOut, double zUp) {
+        double f = yOut, l = -xRight, u = zUp;
+        double roll = Math.toRadians(TurretConstants.CAMERA_MOUNT_ROLL_DEG);
+        double l1 = l * Math.cos(roll) - u * Math.sin(roll);
+        double u1 = l * Math.sin(roll) + u * Math.cos(roll);
+        double pitch = Math.toRadians(TurretConstants.CAMERA_MOUNT_PITCH_DEG);
+        double f2 = f * Math.cos(pitch) - u1 * Math.sin(pitch);
+        double u2 = f * Math.sin(pitch) + u1 * Math.cos(pitch);
+        double yaw = Math.toRadians(TurretConstants.CAMERA_MOUNT_YAW_DEG);
+        double f3 = f2 * Math.cos(yaw) - l1 * Math.sin(yaw);
+        double l3 = f2 * Math.sin(yaw) + l1 * Math.cos(yaw);
+        return new double[]{f3, l3, u2};
+    }
+
+    /**
+     * MOUNT frame point {forward, left} to the ROBOT frame. Turret camera: offset from the turret
+     * pivot (TURRET_CAMERA_FORWARD/LEFT_IN), turned by the barrel direction, plus the pivot position.
+     * Chassis camera: plus CAMERA_OFFSET_X/Y_IN.
+     * @param barrelDeg barrel direction from robot forward, DEGREES (turret angle + TURRET_MOUNT_OFFSET_DEG
+     *                  + any aim correction); ignored for a chassis camera
+     */
+    public static double[] mountToRobot(double f, double l, double barrelDeg) {
+        if (!TurretConstants.CAMERA_ON_TURRET) {
+            return new double[]{f + TurretConstants.CAMERA_OFFSET_X_IN, l + TurretConstants.CAMERA_OFFSET_Y_IN};
+        }
+        double tf = f + TurretConstants.TURRET_CAMERA_FORWARD_IN, tl = l + TurretConstants.TURRET_CAMERA_LEFT_IN;
+        double b = Math.toRadians(barrelDeg), c = Math.cos(b), sn = Math.sin(b);
+        return new double[]{TurretConstants.TURRET_PIVOT_X_IN + c * tf - sn * tl,
+                TurretConstants.TURRET_PIVOT_Y_IN + sn * tf + c * tl};
+    }
+
+    /** Direction the camera looks, from robot forward, DEGREES (for "should this CELL be in view"). */
+    public static double cameraYawFromRobotDeg(double barrelDeg) {
+        return TurretConstants.CAMERA_MOUNT_YAW_DEG + (TurretConstants.CAMERA_ON_TURRET ? barrelDeg : 0.0);
     }
 
     public static double normalizeDeg(double deg) {
@@ -183,11 +282,27 @@ public class Turret {
     private void readEncoder() {
         // The SDK's REVERSE direction negates the encoder too: undo that, so TURRET_MOTOR_REVERSED flips
         // only the motor and TURRET_ENCODER_REVERSED only the encoder (two independent checks).
-        boolean flip = TurretConstants.TURRET_ENCODER_REVERSED ^ TurretConstants.TURRET_MOTOR_REVERSED;
+        // A separate port is read with its own (unchanged) direction, so only TURRET_ENCODER_REVERSED applies.
+        boolean flip = TurretConstants.TURRET_ENCODER_REVERSED
+                ^ (!separateEncoderPort && TurretConstants.TURRET_MOTOR_REVERSED);
         double tpd = ticksPerDeg() * (flip ? -1.0 : 1.0);
-        rawTicks = motor.getCurrentPosition();
-        angleDeg = rawTicks / tpd;
-        velocityDegS = motor.getVelocity() / tpd;
+        long now = System.nanoTime();
+        int pos = encoder.getCurrentPosition() - (separateEncoderPort ? encoderZeroTicks : 0);
+        double vel = encoder.getVelocity();
+        // The hub sends velocity as 16 bits: past 32767 counts/s (~216 deg/s with the Through Bore) it
+        // wraps. Unwrap it with the speed from the position change (as Road Runner's OverflowEncoder).
+        if (lastPosNs != 0 && now > lastPosNs) {
+            double est = (pos - lastPosTicks) / ((now - lastPosNs) / 1e9);
+            vel += Math.round((est - vel) / 65536.0) * 65536.0;
+        }
+        lastPosTicks = pos;
+        lastPosNs = now;
+        rawTicks = pos;
+        angleDeg = pos / tpd;
+        velocityDegS = vel / tpd;
+        publishedAngleDeg = angleDeg;
+        publishedRateDegS = velocityDegS;
+        publishedNs = now;
     }
 
     /** Raw encoder count (as of the last refresh/update), for the hand-turn check. */
@@ -232,7 +347,10 @@ public class Turret {
             else if (mag < TurretConstants.TURRET_DEADBAND_DEG) settled = true;
             else if (mag > Math.max(TurretConstants.TURRET_DEADBAND_DEG, TurretConstants.TURRET_HOLD_REENGAGE_DEG)) settled = false;
             if (settled) {
-                power = 0.0;
+                // HOLD PRELOAD: a small push toward the target, kept below what moves the turret, so
+                // the gears stay loaded and the turret does not spring back through the slack.
+                power = Math.max(-TurretConstants.TURRET_HOLD_MAX_POWER,
+                        Math.min(TurretConstants.TURRET_HOLD_MAX_POWER, TurretConstants.TURRET_HOLD_KP_POWER * err));
             } else {
                 double vFb = mag < TurretConstants.TURRET_DEADBAND_DEG ? 0.0
                         : Math.min(TurretConstants.TURRET_MAX_VEL_DEG_S,
@@ -374,8 +492,7 @@ public class Turret {
     /** Reset the encoder here: the turret must be facing its zero (forward) right now. */
     public void rezero() {
         if (motor == null) return;
-        motor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-        motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        resetEncoderHere();
         zeroedThisSession = true;
         zeroFromAuto = false;
         keptZero = false;

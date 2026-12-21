@@ -22,7 +22,8 @@ import org.firstinspires.ftc.teamcode.library.BulkRead;
  * <h2>1. Encoder (by hand, in INIT) then motor (left stick, after START)</h2>
  * In INIT the motor coasts: turn the turret by hand to the robot's LEFT exactly 90 degrees - the angle
  * must read ~+90. Negative = flip TurretConstants.TURRET_ENCODER_REVERSED; wrong size =
- * TURRET_GEAR_RATIO / TURRET_MOTOR_TICKS_PER_REV wrong (or the encoder cable is on another port).
+ * the encoder ratio wrong (TURRET_THROUGH_BORE_* with the Through Bore, else TURRET_GEAR_RATIO /
+ * TURRET_MOTOR_TICKS_PER_REV), or the encoder cable is on another port.
  * After START push the left stick LEFT gently: the turret must turn LEFT. If it turns right, flip
  * TurretConstants.TURRET_MOTOR_REVERSED (motor only; the two flags are independent) and restart.
  * If the encoder and motor disagree the turret runs away from every target; the runaway guard
@@ -56,11 +57,11 @@ import org.firstinspires.ftc.teamcode.library.BulkRead;
 public class TurretTuningOpMode extends LinearOpMode {
 
     public static double STEP_DEG = 15.0; //45 - start small
-    public static double SWEEP_DEG = 70.0;   // stays inside the +-TURRET_LIMIT_DEG travel (180)
+    public static double SWEEP_DEG = 150.0;   // stays inside the +-TURRET_LIMIT_DEG travel (180)
     /** Sweep speed for the tracking test, DEGREES/SECOND. */
     public static double SWEEP_RATE_DEG_S = 30.0; //120 - start slow
     /** Open-loop power at full left stick. */
-    public static double MANUAL_POWER = 0.15; //0.4 - start slow
+    public static double MANUAL_POWER = 0.30; //0.15 - start slow
     /** kS search: power ramp, per second. */
     public static double KS_RAMP_PER_S = 0.08;
 
@@ -83,7 +84,9 @@ public class TurretTuningOpMode extends LinearOpMode {
             telemetry.addLine("1. Face the turret straight FORWARD, press BACK = zero here (INIT already zeroed it).");
             telemetry.addLine("2. Turn it by hand to the robot's LEFT exactly 90 deg: angle must read about +90.");
             telemetry.addLine("   NEGATIVE -> flip TurretConstants.TURRET_ENCODER_REVERSED (live).");
-            telemetry.addLine("   Wrong SIZE (e.g. 40 or 200) -> TURRET_GEAR_RATIO / TICKS_PER_REV wrong, or encoder cable on another port.");
+            telemetry.addLine("   Wrong SIZE (e.g. 40 or 200) -> encoder ratio / ticks wrong, or encoder cable on another port.");
+            telemetry.addData("Encoder", TurretConstants.TURRET_USE_THROUGH_BORE
+                    ? "REV Through Bore on the idler (TURRET_THROUGH_BORE_*)" : "turret MOTOR encoder (TURRET_MOTOR_TICKS_PER_REV / TURRET_GEAR_RATIO)");
             telemetry.addLine("3. Turn it back to FORWARD, press BACK, then START.");
             telemetry.addData("angle", "%.1f deg", turret.getAngleDeg());
             telemetry.addData("raw ticks", turret.getRawTicks());

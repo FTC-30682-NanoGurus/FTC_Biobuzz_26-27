@@ -181,6 +181,30 @@ public class HiveAligner {
     public static double RELOCALIZE_MAX_SPEED_IN_S = 60.0;
     public static double RELOCALIZE_MAX_TURN_DEG_S = 120.0;
     /**
+     * CAMERA ON THE TURRET: no CELL measurement from a frame taken while the turret turned faster than
+     * VISION_MAX_TURRET_RATE_DEG_S (blur), and no pose fix / aim-correction learning above
+     * RELOCALIZE_MAX_TURRET_RATE_DEG_S (the turret angle at the frame is then less certain).
+     */
+    public static double VISION_MAX_TURRET_RATE_DEG_S = 180.0;
+    public static double RELOCALIZE_MAX_TURRET_RATE_DEG_S = 45.0;
+    /**
+     * TURRET AIM CORRECTION (camera on the turret): each good frame compares the direction the camera
+     * SEES our CELL in with the direction odometry + the turret encoder say it should be. The
+     * difference - turret slip, a bad zero, mount offset, or the robot pose a little off sideways -
+     * is learned slowly into turretCorrectionDeg(), which the turret teleop adds to every aim, so the
+     * shot follows what the camera actually sees. Shown as "Aim correction" in telemetry.
+     * TURRET_CORRECTION_TAU_S = how fast it learns (time to take most of a steady error, seconds);
+     * one frame further off than TURRET_CORRECTION_MAX_STEP_DEG is ignored (bad frame); the total
+     * is capped at TURRET_CORRECTION_MAX_DEG. Read live.
+     */
+    public static boolean TURRET_CORRECTION_ENABLED = true;
+    public static double TURRET_CORRECTION_TAU_S = 1.0;
+    public static double TURRET_CORRECTION_MAX_STEP_DEG = 8.0;
+    public static double TURRET_CORRECTION_MAX_DEG = 15.0;
+    /** Only learn from a CELL this far away or more / less, INCHES (close up a pose error looks like a big angle). */
+    public static double TURRET_CORRECTION_MIN_RANGE_IN = 24.0;
+    public static double TURRET_CORRECTION_MAX_RANGE_IN = 130.0;
+    /**
      * HIVE motion (a tip): each tag's height is followed with a fast and a slow filter; when they
      * differ by more than HIVE_MOTION_IN the CELL is MOVING, and its frames neither update its
      * estimate nor fix the pose until HIVE_SETTLE_S after it is still again. A tip moves the tags
@@ -234,6 +258,8 @@ public class HiveAligner {
         int rejects = 0;
         /** Consecutive full-cluster measurements accepted by the filter (re-localization). */
         int goodFrames = 0;
+        /** This frame's measured aim point (odometry frame), INCHES. */
+        double lastZx, lastZy;
         /** The last measurement was accepted by the filter as tracking (not acquired, not gated). */
         boolean accepted = false;
         /** The last measurement had every visible tag's offset from the cluster centre learned. */
@@ -288,6 +314,8 @@ public class HiveAligner {
     private final long[] histT = new long[HISTORY];
     private final double[] histX = new double[HISTORY], histY = new double[HISTORY];
     private final double[] histH = new double[HISTORY], histW = new double[HISTORY], histV = new double[HISTORY];
+    /** Turret angle and speed with each pose (camera on the turret), DEGREES and DEGREES/SECOND. */
+    private final double[] histTur = new double[HISTORY], histTurW = new double[HISTORY];
     private int histHead = -1, histCount = 0;
 
     private boolean engaged = false;
@@ -326,6 +354,10 @@ public class HiveAligner {
     private Launcher launcher = Launcher.POLLEN;
     /** The field pose is only a guess (default start pose): the first camera fix is always taken. */
     private boolean poseIsGuess = false;
+    /** Learned turret aim correction, DEGREES, + = the barrel really points further LEFT than the encoder says. */
+    private double turretCorrectionDeg = 0.0;
+    private long lastCorrectionFrameNs = 0;
+    private int correctionFrames = 0;
     /**
      * Tip detection on (default): each CELL's up / down state is followed, the aim switches CELL on a
      * confirmed tip, and frames from a moving (tipping) HIVE are not measured. Off: no up / down
@@ -799,7 +831,7 @@ public class HiveAligner {
             Cell owner = null;
             for (Cell c : cells) if (c.owns(det.id)) owner = c;
             if (owner == null || owner.n >= 4) continue;   // not our alliance: dropped here
-            double[] rb = cameraToRobot(det.ftcPose.x, det.ftcPose.y, det.ftcPose.z);
+            double[] rb = Turret.cameraToMount(det.ftcPose.x, det.ftcPose.y, det.ftcPose.z);   // robot frame below
             owner.ids[owner.n] = det.id - owner.firstId;
             owner.fwd[owner.n] = rb[0];
             owner.left[owner.n] = rb[1];
@@ -814,6 +846,17 @@ public class HiveAligner {
         lastFrameNanos = frameNanos;
 
         double[] cap = lookupPose(frameNanos);
+        // Mount frame -> robot frame, with the turret angle AT THE FRAME (camera on the turret).
+        double barrelDeg = cap == null ? 0.0 : cap[5] + TurretConstants.TURRET_MOUNT_OFFSET_DEG + turretCorrectionDeg();
+        double turretRateDegS = cap == null ? 0.0 : Math.abs(cap[6]);
+        for (Cell c : cells) {
+            for (int k = 0; k < c.n; k++) {
+                double[] r = Turret.mountToRobot(c.fwd[k], c.left[k], barrelDeg);
+                c.fwd[k] = r[0];
+                c.left[k] = r[1];
+            }
+        }
+        boolean turretOnCam = TurretConstants.CAMERA_ON_TURRET;
         for (Cell c : cells) {
             if (c.n == 0) continue;
             c.lastSeenNanos = frameNanos;
@@ -834,6 +877,10 @@ public class HiveAligner {
                 c.lastResult = "driving too fast (blur)";
                 continue;
             }
+            if (turretOnCam && turretRateDegS > VISION_MAX_TURRET_RATE_DEG_S) {
+                c.lastResult = "turret turning too fast (blur)";
+                continue;
+            }
             if (tipDetection && hiveMoving(c, frameNanos)) {
                 c.goodFrames = 0;
                 c.lastResult = "HIVE moving - not measured";
@@ -841,7 +888,9 @@ public class HiveAligner {
             }
             measure(c, cap);
             c.goodFrames = c.accepted && (c.n == 4 || (c.n >= 2 && c.allLearned)) ? c.goodFrames + 1 : 0;
-            boolean steady = cap[4] <= RELOCALIZE_MAX_SPEED_IN_S && Math.abs(Math.toDegrees(cap[3])) <= RELOCALIZE_MAX_TURN_DEG_S;
+            boolean steady = cap[4] <= RELOCALIZE_MAX_SPEED_IN_S && Math.abs(Math.toDegrees(cap[3])) <= RELOCALIZE_MAX_TURN_DEG_S
+                    && (!turretOnCam || turretRateDegS <= RELOCALIZE_MAX_TURRET_RATE_DEG_S);
+            if (steady) learnTurretCorrection(c, cap, frameNanos);
             if (steady) relocalize(c);
         }
     }
@@ -868,6 +917,53 @@ public class HiveAligner {
         if (movingNow) c.movingUntilNanos = frameNanos + (long) (HIVE_SETTLE_S * 1e9);
         c.moving = frameNanos < c.movingUntilNanos;
         return c.moving;
+    }
+
+    /**
+     * TURRET AIM CORRECTION: from the turret pivot, the direction to where the camera measured our CELL
+     * versus the direction to its surveyed position from the odometry pose. The measurement was made
+     * with the current correction in, so the difference is what is still missing: learn it slowly.
+     */
+    private void learnTurretCorrection(Cell c, double[] cap, long frameNanos) {
+        if (!TURRET_CORRECTION_ENABLED || !TurretConstants.CAMERA_ON_TURRET || !fieldReferenced || !c.accepted) return;
+        if (!(c.n == 4 || (c.n >= 2 && c.allLearned))) return;
+        double ch = Math.cos(cap[2]), sh = Math.sin(cap[2]);
+        double px = cap[0] + ch * TurretConstants.TURRET_PIVOT_X_IN - sh * TurretConstants.TURRET_PIVOT_Y_IN;
+        double py = cap[1] + sh * TurretConstants.TURRET_PIVOT_X_IN + ch * TurretConstants.TURRET_PIVOT_Y_IN;
+        double sx = c.surveyX + c.sideSign * AIM_OFFSET_OUTWARD_IN;
+        double sy = c.surveyY + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN;
+        double range = Math.hypot(sx - px, sy - py);
+        if (range < TURRET_CORRECTION_MIN_RANGE_IN || range > TURRET_CORRECTION_MAX_RANGE_IN) return;
+        double want = Math.atan2(sy - py, sx - px), seen = Math.atan2(c.lastZy - py, c.lastZx - px);
+        // seen = true direction - (missing correction), so missing = want - seen
+        double missing = Math.toDegrees(wrap(want - seen));
+        if (Math.abs(missing) > TURRET_CORRECTION_MAX_STEP_DEG) return;
+        double frameDt = lastCorrectionFrameNs == 0 ? 0.033 : Range.clip((frameNanos - lastCorrectionFrameNs) / 1e9, 0.0, 0.2);
+        lastCorrectionFrameNs = frameNanos;
+        double a = Range.clip(frameDt / Math.max(0.05, TURRET_CORRECTION_TAU_S), 0.0, 1.0);
+        turretCorrectionDeg = Range.clip(turretCorrectionDeg + a * missing,
+                -TURRET_CORRECTION_MAX_DEG, TURRET_CORRECTION_MAX_DEG);
+        correctionFrames++;
+    }
+
+    /**
+     * Learned turret aim correction, DEGREES (see TURRET_CORRECTION_ENABLED): the barrel really points
+     * this much further LEFT than the encoder says, so command the turret (aim - this). 0 when off.
+     */
+    public double turretCorrectionDeg() {
+        return TURRET_CORRECTION_ENABLED && TurretConstants.CAMERA_ON_TURRET ? turretCorrectionDeg : 0.0;
+    }
+
+    /** Forget the learned correction (after a turret re-zero). */
+    public void resetTurretCorrection() {
+        turretCorrectionDeg = 0.0;
+        lastCorrectionFrameNs = 0;
+        correctionFrames = 0;
+    }
+
+    /** Frames the correction has learned from (telemetry). */
+    public int turretCorrectionFrames() {
+        return correctionFrames;
     }
 
     /**
@@ -934,6 +1030,8 @@ public class HiveAligner {
         c.allLearned = allLearned;
         zx = zx / c.n + c.sideSign * AIM_OFFSET_OUTWARD_IN;
         zy = zy / c.n + allianceWallSign * AIM_OFFSET_TOWARD_ALLIANCE_IN;
+        c.lastZx = zx;
+        c.lastZy = zy;
 
         double r = Math.hypot(zx - cx, zy - cy);
         if (r > MAX_MEASUREMENT_RANGE_IN || r < 1.0) {
@@ -998,21 +1096,6 @@ public class HiveAligner {
         c.rejects = 0;
     }
 
-    /** SDK ftcPose (x right, y out, z up) to robot frame {forward, left, up} through the mount (up: camera height not added). */
-    private static double[] cameraToRobot(double xRight, double yOut, double zUp) {
-        double f = yOut, l = -xRight, u = zUp;
-        double roll = Math.toRadians(TurretConstants.CAMERA_MOUNT_ROLL_DEG);
-        double l1 = l * Math.cos(roll) - u * Math.sin(roll);
-        double u1 = l * Math.sin(roll) + u * Math.cos(roll);
-        double pitch = Math.toRadians(TurretConstants.CAMERA_MOUNT_PITCH_DEG);
-        double f2 = f * Math.cos(pitch) - u1 * Math.sin(pitch);
-        double yaw = Math.toRadians(TurretConstants.CAMERA_MOUNT_YAW_DEG);
-        double f3 = f2 * Math.cos(yaw) - l1 * Math.sin(yaw);
-        double l3 = f2 * Math.sin(yaw) + l1 * Math.cos(yaw);
-        double u2 = f * Math.sin(pitch) + u1 * Math.cos(pitch);
-        return new double[]{f3 + TurretConstants.CAMERA_OFFSET_X_IN, l3 + TurretConstants.CAMERA_OFFSET_Y_IN, u2};
-    }
-
     private static void debounce(Cell cell, CellState seen) {
         if (seen == cell.state) {
             cell.pending = seen;
@@ -1035,6 +1118,8 @@ public class HiveAligner {
 
     private void pushPose(long t, double x, double y, double h, double w, double v) {
         histHead = (histHead + 1) % HISTORY;
+        histTur[histHead] = Turret.publishedAngleDeg(t);
+        histTurW[histHead] = Turret.publishedRateDegS(t);
         histT[histHead] = t;
         histX[histHead] = x;
         histY[histHead] = y;
@@ -1047,7 +1132,8 @@ public class HiveAligner {
     private double[] lookupPose(long t) {
         if (histCount == 0) return null;
         int newer = histHead;
-        if (t >= histT[newer]) return new double[]{histX[newer], histY[newer], histH[newer], histW[newer], histV[newer]};
+        if (t >= histT[newer]) return new double[]{histX[newer], histY[newer], histH[newer], histW[newer], histV[newer],
+                histTur[newer], histTurW[newer]};
         for (int i = 1; i < histCount; i++) {
             int older = (histHead - i + HISTORY) % HISTORY;
             if (histT[older] <= t) {
@@ -1057,7 +1143,9 @@ public class HiveAligner {
                         histY[older] + a * (histY[newer] - histY[older]),
                         histH[older] + a * wrap(histH[newer] - histH[older]),
                         histW[older] + a * (histW[newer] - histW[older]),
-                        histV[older] + a * (histV[newer] - histV[older])};
+                        histV[older] + a * (histV[newer] - histV[older]),
+                        histTur[older] + a * (histTur[newer] - histTur[older]),
+                        histTurW[older] + a * (histTurW[newer] - histTurW[older])};
             }
             newer = older;
         }

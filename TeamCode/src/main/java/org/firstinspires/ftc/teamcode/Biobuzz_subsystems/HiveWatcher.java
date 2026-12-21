@@ -221,6 +221,8 @@ public class HiveWatcher {
     private static final int HISTORY = 256;
     private final long[] histT = new long[HISTORY];
     private final double[] histX = new double[HISTORY], histY = new double[HISTORY], histH = new double[HISTORY];
+    /** Turret angle with each pose (camera on the turret), DEGREES. */
+    private final double[] histTur = new double[HISTORY];
     private int histHead = -1, histCount = 0;
 
     /**
@@ -327,7 +329,7 @@ public class HiveWatcher {
                 if (d.id >= 30 && d.id <= 45) lastOtherAllianceNanos = now;
                 continue;
             }
-            double[] rb = cameraToRobot(d.ftcPose.x, d.ftcPose.y, d.ftcPose.z);
+            double[] rb = Turret.cameraToMount(d.ftcPose.x, d.ftcPose.y, d.ftcPose.z);   // robot frame below
             if (Math.hypot(rb[0], rb[1]) > MAX_RANGE_IN) continue;
             int k = d.id - t.firstId;
             t.has[k] = true;
@@ -342,7 +344,17 @@ public class HiveWatcher {
         // An empty list is still a processed frame: it is what absence is measured from.
         long stamp = frameNanos != 0 ? frameNanos : now;
         double[] cap = lookupPose(stamp);
-        if (cap == null) cap = new double[]{pose.position.x, pose.position.y, pose.heading.toDouble()};
+        if (cap == null) cap = new double[]{pose.position.x, pose.position.y, pose.heading.toDouble(), Turret.publishedAngleDeg(now)};
+        // Mount frame -> robot frame with the turret angle at the frame (camera on the turret).
+        double barrelDeg = cap[3] + TurretConstants.TURRET_MOUNT_OFFSET_DEG;
+        for (Track t : new Track[]{left, right}) {
+            for (int k = 0; k < 4; k++) {
+                if (!t.has[k]) continue;
+                double[] r = Turret.mountToRobot(t.f[k], t.l[k], barrelDeg);
+                t.f[k] = r[0];
+                t.l[k] = r[1];
+            }
+        }
         boolean still = robotStill(stamp);
         if (frameNanos != 0) {
             process(left, frameNanos, cap, still);
@@ -369,8 +381,8 @@ public class HiveWatcher {
         }
         double dx = t.cellX - cap[0], dy = t.cellY - cap[1];
         double range = Math.hypot(dx, dy);
-        double bearing = Math.toDegrees(wrap(Math.atan2(dy, dx) - cap[2]
-                - Math.toRadians(TurretConstants.CAMERA_MOUNT_YAW_DEG)));
+        double camYaw = Turret.cameraYawFromRobotDeg(cap[3] + TurretConstants.TURRET_MOUNT_OFFSET_DEG);
+        double bearing = Math.toDegrees(wrap(Math.atan2(dy, dx) - cap[2] - Math.toRadians(camYaw)));
         boolean inView = range <= ABSENCE_MAX_RANGE_IN && Math.abs(bearing) <= VIEW_HALF_ANGLE_DEG;
         if (inView && still) {
             t.absentS += frameDt;
@@ -386,7 +398,9 @@ public class HiveWatcher {
         if (a == null || b == null) return false;
         double speed = Math.hypot(a[0] - b[0], a[1] - b[1]) / 0.15;
         double turn = Math.toDegrees(Math.abs(wrap(a[2] - b[2]))) / 0.15;
-        return speed <= STILL_SPEED_IN_S && turn <= STILL_TURN_DEG_S;
+        // Camera on the turret: a turning turret moves the view like a turning robot does.
+        double turretTurn = TurretConstants.CAMERA_ON_TURRET ? Math.abs(a[3] - b[3]) / 0.15 : 0.0;
+        return speed <= STILL_SPEED_IN_S && turn <= STILL_TURN_DEG_S && turretTurn <= STILL_TURN_DEG_S;
     }
 
     private void process(Track t, long frameNanos, double[] cap, boolean still) {
@@ -730,37 +744,20 @@ public class HiveWatcher {
     // Geometry
     // =============================================================================================
 
-    /**
-     * Camera frame (ftcPose: x right, y out of lens, z up) to robot frame (x fwd, y left, z up),
-     * z measured from the camera's height (add CAMERA_OFFSET_Z_IN for height above the tiles).
-     */
-    private static double[] cameraToRobot(double xRight, double yOut, double zUp) {
-        double f = yOut, l = -xRight, u = zUp;
-        double roll = Math.toRadians(TurretConstants.CAMERA_MOUNT_ROLL_DEG);
-        double l1 = l * Math.cos(roll) - u * Math.sin(roll);
-        double u1 = l * Math.sin(roll) + u * Math.cos(roll);
-        double pitch = Math.toRadians(TurretConstants.CAMERA_MOUNT_PITCH_DEG);
-        double f2 = f * Math.cos(pitch) - u1 * Math.sin(pitch);
-        double u2 = f * Math.sin(pitch) + u1 * Math.cos(pitch);
-        double yaw = Math.toRadians(TurretConstants.CAMERA_MOUNT_YAW_DEG);
-        double f3 = f2 * Math.cos(yaw) - l1 * Math.sin(yaw);
-        double l3 = f2 * Math.sin(yaw) + l1 * Math.cos(yaw);
-        return new double[]{f3 + TurretConstants.CAMERA_OFFSET_X_IN, l3 + TurretConstants.CAMERA_OFFSET_Y_IN, u2};
-    }
-
     private void pushPose(long t, Pose2d p) {
         histHead = (histHead + 1) % HISTORY;
         histT[histHead] = t;
         histX[histHead] = p.position.x;
         histY[histHead] = p.position.y;
         histH[histHead] = p.heading.toDouble();
+        histTur[histHead] = Turret.publishedAngleDeg(t);
         if (histCount < HISTORY) histCount++;
     }
 
     private double[] lookupPose(long t) {
         if (histCount == 0) return null;
         int newer = histHead;
-        if (t >= histT[newer]) return new double[]{histX[newer], histY[newer], histH[newer]};
+        if (t >= histT[newer]) return new double[]{histX[newer], histY[newer], histH[newer], histTur[newer]};
         for (int i = 1; i < histCount; i++) {
             int older = (histHead - i + HISTORY) % HISTORY;
             if (histT[older] <= t) {
@@ -768,7 +765,8 @@ public class HiveWatcher {
                 return new double[]{
                         histX[older] + a * (histX[newer] - histX[older]),
                         histY[older] + a * (histY[newer] - histY[older]),
-                        histH[older] + a * wrap(histH[newer] - histH[older])};
+                        histH[older] + a * wrap(histH[newer] - histH[older]),
+                        histTur[older] + a * (histTur[newer] - histTur[older])};
             }
             newer = older;
         }

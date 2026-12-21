@@ -74,6 +74,30 @@ public class TurretConstants {
     public static double TURRET_GEAR_RATIO = 220.0 / 64.0;
 
     /**
+     * TURRET ANGLE ENCODER. true = a REV Through Bore Encoder on the 33-tooth IDLER that meshes with
+     * the 220-tooth turret gear (reads the turret itself: no gearbox / motor-gear backlash in the
+     * reading, ~152 counts per turret degree). false = the turret motor's own encoder (the
+     * TURRET_MOTOR_TICKS_PER_REV / TURRET_GEAR_RATIO above). Read at opmode start.
+     */
+    public static boolean TURRET_USE_THROUGH_BORE = true;
+    /**
+     * Through Bore counts per turn of the encoder (the idler), as the hub actually counts them.
+     * MEASURED 2026-12-20: a 90 deg hand turn read ~45.5 deg at the datasheet 8192, so this encoder
+     * gives 4096 here. Check: turn the turret exactly 180 deg in TurretTuningOpMode INIT - if it does
+     * not read 180, multiply this by (reading / 180).
+     */
+    public static double TURRET_THROUGH_BORE_TICKS_PER_REV = 4096.0;   // datasheet 8192 read half
+    /** Idler (encoder) turns per turret turn: 220-tooth turret gear / 33-tooth idler = 6.667. */
+    public static double TURRET_THROUGH_BORE_GEAR_RATIO = 220.0 / 33.0;
+    /**
+     * Robot-configuration name of the MOTOR PORT whose encoder input the Through Bore is plugged into.
+     * "" = the turret motor's own port (TURRET_MOTOR_NAME) - recommended. Another port works too
+     * (its motor is never commanded or reset by the turret; the zero is kept in software). Read at
+     * opmode start.
+     */
+    public static String TURRET_THROUGH_BORE_PORT_NAME = "";
+
+    /**
      * Flip if a POSITIVE power turns the turret CLOCKWISE seen from above (it must turn it to the
      * robot's LEFT, CCW): TurretTuningOpMode, left stick LEFT must turn it LEFT. Flips the MOTOR ONLY
      * (Turret undoes the SDK's encoder flip) - the encoder sign is TURRET_ENCODER_REVERSED. Read at
@@ -87,10 +111,11 @@ public class TurretConstants {
      * turret auto and the tuning opmode all read it live. Keep it a few degrees short of the hard
      * stops / cable limit.
      */
-    public static double TURRET_LIMIT_DEG = 70.0;
+    public static double TURRET_LIMIT_DEG = 170.0;
 
     /**
-     * Flip ONLY the encoder sign (not the motor). Needed when positive power turns the turret LEFT but
+     * Flip ONLY the encoder sign (not the motor) - applies to the Through Bore when it is in use, so
+     * CHECK IT AGAIN after fitting the Through Bore. Needed when positive power turns the turret LEFT but
      * the angle goes DOWN (motor wires swapped relative to the encoder) - the turret then runs away
      * from every target. Check by hand in TurretTuningOpMode INIT (turn it left: angle must go UP).
      * Independent of TURRET_MOTOR_REVERSED (which only flips the motor). Read live.
@@ -125,6 +150,8 @@ public class TurretConstants {
     /**
      * Angle from ROBOT FORWARD to the turret's zero, degrees, CCW-positive. The encoder is reset with
      * the turret facing straight forward, so 0. Trim if a centred turret shoots slightly sideways.
+     * NOTE: with CAMERA_ON_TURRET and HiveAligner.TURRET_CORRECTION_ENABLED this trim is learned away
+     * in the teleop - trim a steady sideways miss with CAMERA_MOUNT_YAW_DEG instead (miss RIGHT = raise it).
      */
     public static double TURRET_MOUNT_OFFSET_DEG = 0.0;
 
@@ -151,32 +178,40 @@ public class TurretConstants {
     /** Braking it plans with near the target, DEGREES/SECOND^2. Lower = gentler, no overshoot. */
     public static double TURRET_DECEL_DEG_S2 = 1000.0; //900 - SAFE START
     /** Requested speed per degree of error near the target, 1/SECOND. Higher = snappier settle. */
-    public static double TURRET_POS_KP = 16.0; //16 - SAFE START
+    public static double TURRET_POS_KP = 8.0; //16 - SAFE START
     /** Feedforward power per DEGREE/SECOND (~1 / free speed). TODO-TUNE. */
     public static double TURRET_KV = 0.0019;
     /** Power per DEGREE/SECOND of speed error. TODO-TUNE: raise until it tracks, lower if it buzzes. */
-    public static double TURRET_KVEL = 0.001; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
+    public static double TURRET_KVEL = 0.0; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
     /** Power to overcome friction whenever it is asked to move. TODO-TUNE: just below what starts it moving. */
-    public static double TURRET_KS = 0.044;
+    public static double TURRET_KS = 0.055;
     /** Hard cap on turret motor power, also for the left-stick manual mode. SAFE START 0.35, raise last. */
     public static double TURRET_MAX_POWER = 0.8; //1.0
     /** Errors below this are left alone, DEGREES (no buzzing). */
-    public static double TURRET_DEADBAND_DEG = 0.50; //0.4 - SAFE START (gear backlash) 0.75
+    public static double TURRET_DEADBAND_DEG = 0.75; //0.4 - SAFE START (gear backlash) 0.75
     /**
      * ANTI-BUZZ 1 - settle hysteresis: once a STILL target is reached (inside TURRET_DEADBAND_DEG) the
      * motor is braked at 0 until the error grows past this, DEGREES. Buzz still there -> raise it
      * (keep it below AIM_READY_TOLERANCE_DEG). Holds sloppy -> lower it.
      */
-    public static double TURRET_HOLD_REENGAGE_DEG = 1.2;
+    public static double TURRET_HOLD_REENGAGE_DEG = 1.5;
     /** A target turning slower than this counts as STILL for the anti-buzz features, DEGREES/SECOND. */
-    public static double TURRET_HOLD_STILL_RATE_DEG_S = 5.0;
+    public static double TURRET_HOLD_STILL_RATE_DEG_S = 5.0; 
+    /**
+     * HOLD PRELOAD, once settled on a still target: power = TURRET_HOLD_KP_POWER x error (DEGREES),
+     * capped at TURRET_HOLD_MAX_POWER. Keeps the gears pressed toward the target so the turret does
+     * not spring back through the slack after it stops. Keep the cap BELOW TURRET_KS (it must not move
+     * the turret on its own - that is what TURRET_HOLD_REENGAGE_DEG is for). 0 = power 0 when settled.
+     */
+    public static double TURRET_HOLD_KP_POWER = 0.03;
+    public static double TURRET_HOLD_MAX_POWER = 0.04;
     /**
      * ANTI-BUZZ 2 - kS taper: near a still target the friction power TURRET_KS is scaled by
      * error / this, DEGREES (full kS beyond it), never below TURRET_KS_TAPER_MIN x kS. 0 = off.
      * Stops short of the target and won't creep in -> raise TURRET_KS_TAPER_MIN or lower this.
      */
     public static double TURRET_KS_TAPER_DEG = 3.0;
-    public static double TURRET_KS_TAPER_MIN = 0.5;
+    public static double TURRET_KS_TAPER_MIN = 0.25;
     /** On target also needs the turret moving within this of the target's own rate, DEGREES/SECOND. */
     public static double TURRET_ON_TARGET_MAX_RATE_DEG_S = 30.0;
 
@@ -306,9 +341,25 @@ public class TurretConstants {
      * a tape measure and a square. An inch of error here is an inch of error in the target
      * estimate at every range.
      */
+    /**
+     * CAMERA ON THE TURRET (true): the C920 turns with the turret. Every frame is then placed using
+     * the turret angle at the moment it was taken, with the camera's position given from the TURRET
+     * PIVOT (TURRET_CAMERA_FORWARD_IN / TURRET_CAMERA_LEFT_IN below) and CAMERA_MOUNT_YAW_DEG measured
+     * from the BARREL. false = the old chassis camera (CAMERA_OFFSET_X/Y_IN from robot centre,
+     * yaw from robot forward). Used by the turret teleop and every HIVE auto. Read live.
+     */
+    public static boolean CAMERA_ON_TURRET = true;
+    /**
+     * Turret camera LENS position from the turret's ROTATION AXIS, INCHES, measured with the turret
+     * pointing straight forward: + forward (along the barrel), + LEFT. TODO-MEASURE (placeholders:
+     * on the axis). An inch wrong here is about an inch wrong in every camera position fix.
+     */
+    public static double TURRET_CAMERA_FORWARD_IN = -5.6;
+    public static double TURRET_CAMERA_LEFT_IN = 0.0;
+    /** CHASSIS camera only (CAMERA_ON_TURRET false): lens from robot centre, forward / left. Z = lens height (both mounts). */
     public static double CAMERA_OFFSET_X_IN = -7.0;
     public static double CAMERA_OFFSET_Y_IN = -0.8;
-    public static double CAMERA_OFFSET_Z_IN = 8.5;
+    public static double CAMERA_OFFSET_Z_IN = 15.8;
 
     /**
      * Camera mount orientation relative to robot forward, DEGREES.
@@ -321,9 +372,11 @@ public class TurretConstants {
      * target error and the shot misses. Pitch matters because it tilts the forward axis into the
      * vertical one, shortening the computed ground range.
      */
-    // Turret robot: the camera is fixed to the CHASSIS facing straight forward, so 0.
+    // CAMERA_ON_TURRET: YAW = degrees the camera points LEFT of the BARREL (0 = straight along it),
+    // PITCH = tilt up from level, ROLL = image rotation, CAMERA_OFFSET_Z_IN = lens height above the
+    // tiles. TODO-MEASURE all of them after moving the camera (the pitch is the old chassis guess).
     public static double CAMERA_MOUNT_YAW_DEG = 0.0;
-    public static double CAMERA_MOUNT_PITCH_DEG = 54.65;
+    public static double CAMERA_MOUNT_PITCH_DEG = 65.645; //115.355
     public static double CAMERA_MOUNT_ROLL_DEG = 0.0;
 
     // =============================================================================================

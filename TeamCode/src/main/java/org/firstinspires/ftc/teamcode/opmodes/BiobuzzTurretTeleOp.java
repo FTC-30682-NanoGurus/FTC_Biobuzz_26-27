@@ -117,8 +117,8 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * (Turret.exitDistanceIn), only changed while the gate is closed (one speed per volley). Dpad
      * trims on top. false = BiobuzzRobotConstants.pollenFixedShootingVel with dpad steps.
      */
-    public static boolean USE_VELOCITY_TABLE = false;
-    public static double TRIGGER_THRESHOLD = 0.5;
+    public static boolean USE_VELOCITY_TABLE = true;
+    public static double TRIGGER_THRESHOLD = 0.3; //0.5
     /**
      * kP RECOVERY ANALYZER: while RT is held it records the wheel through the volley; on release it
      * prints, under "--- kP RECOVERY ---", what each ball did to the wheel and the exact
@@ -153,11 +153,11 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
 
     // ---- gate / transfer -----------------------------------------------------------------------
     /** Gate swing timing (no position feedback): REV Smart Robot Servo ~0.17 s per 60 deg on 5 V. */
-    public static double GATE_SEC_PER_60_DEG = 0.40;
+    public static double GATE_SEC_PER_60_DEG = 0.20;
     public static double GATE_RANGE_DEG = 180.0;
-    public static double GATE_SETTLE_MARGIN_MS = 40.0;
+    public static double GATE_SETTLE_MARGIN_MS = 0.25;
     public static boolean TRANSFER_REVERSE_ON_RELEASE = true;
-    public static double TRANSFER_RELEASE_REVERSE_MS = 200;
+    public static double TRANSFER_RELEASE_REVERSE_MS = 300;
     public static double TRANSFER_RELEASE_REVERSE_POWER = 1.0;
     /**
      * TRANSFER REVERSE BEFORE THE GATE OPENS: once RT is held and the wheel / aim are ready, the
@@ -168,7 +168,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * false = the gate opens straight away, as before. Read live.
      */
     public static boolean TRANSFER_REVERSE_BEFORE_OPEN = true;
-    public static double TRANSFER_PRE_OPEN_REVERSE_MS = 150;
+    public static double TRANSFER_PRE_OPEN_REVERSE_MS = 140; //150
 
     /**
      * INTAKE CURRENT LIMITER: turn the intake off when its current spikes to
@@ -334,7 +334,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
      * distance-scaled tolerance. NEEDS: ShootOnTheMove.TOF_TABLE measured and the velocity table tuned.
      * Ignored while AUTO_ALIGN_ENABLED or gamepad2 BACK has tracking off. Read live.
      */
-    public static boolean SOTM_ENABLED = true;
+    public static boolean SOTM_ENABLED = false;
     /** SOTM uses the velocity table even with USE_VELOCITY_TABLE false (range compensation needs it). */
     public static boolean SOTM_FORCES_VELOCITY_TABLE = true;
     /** SOTM: the flywheel target keeps following the virtual distance during a volley (not one speed per volley). */
@@ -1035,6 +1035,9 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             aimFixOffsetDeg = Math.abs(aimFixOffsetDeg) <= step ? 0.0 : aimFixOffsetDeg - Math.copySign(step, aimFixOffsetDeg);
         }
         desired += aimFixOffsetDeg;
+        // CAMERA ON THE TURRET: the camera's learned aim correction (the barrel really points
+        // turretCorrectionDeg further left than the encoder says), so the turret is commanded less.
+        desired -= aligner.turretCorrectionDeg();
         turret.track(desired, ff);
         turret.update();
         double want = turret.getTrackChosenDeg();
@@ -1288,7 +1291,10 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
             bulkRead.clearCache();
             AllianceSelector.poll(gamepad1, gamepad2);
             aligner.setAlliance(AllianceSelector.red());
-            if (gamepad2.y && !prevY2) turret.rezero();
+            if (gamepad2.y && !prevY2) {
+                turret.rezero();
+                aligner.resetTurretCorrection();
+            }
             prevY2 = gamepad2.y;
             turret.refresh();
             boolean red = AllianceSelector.red();
@@ -1407,6 +1413,7 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 if (trackingOffByDriver && TURRET_TRACKING_ENABLED && !AUTO_ALIGN_ENABLED && REZERO_ON_TRACKING_RESUME) {
                     double oldDeg = turret.getAngleDeg();
                     turret.rezero();
+                    aligner.resetTurretCorrection();   // the new zero is the true forward
                     if (!Double.isNaN(turretLockDeg)) turretLockDeg -= oldDeg;
                     manualTurretDeg = Double.NaN;
                     turretRezeroNote = String.format("re-zeroed by the driver (was %.1f deg)", oldDeg);
@@ -1666,6 +1673,10 @@ public class BiobuzzTurretTeleOp extends LinearOpMode {
                 telemetry.addLine("--- TURRET ---");
                 telemetry.addData("Aim", aimNote);
                 if (!turretRezeroNote.isEmpty()) telemetry.addData("Turret zero", turretRezeroNote);
+                if (TurretConstants.CAMERA_ON_TURRET && HiveAligner.TURRET_CORRECTION_ENABLED) {
+                    telemetry.addData("Aim correction", "%+.2f deg from %d frames (camera on turret; + = barrel points further left than the encoder)",
+                            aligner.turretCorrectionDeg(), aligner.turretCorrectionFrames());
+                }
                 if (sotmActive && sotmSol != null) {
                     telemetry.addData("SOTM", "%s  %.0f in/s  lead %.1f in  TOF %.2f s  virtual %.1f in (real %.1f)  tol %.1f deg  it %d",
                             sotmSol.valid ? "VALID" : "HOLD - " + sotmSol.reason, sotmSol.speedInS, sotmSol.leadIn, sotmSol.tofS,

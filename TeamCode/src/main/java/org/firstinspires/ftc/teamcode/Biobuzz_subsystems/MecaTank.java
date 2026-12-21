@@ -648,7 +648,7 @@ public class MecaTank extends Subsystem {
      * about FEEL. This one is about not shearing belt teeth, and a pushing match is exactly when
      * the drivetrain is most loaded. Set false to restore the old all-or-nothing behaviour.
      */
-    public static boolean WHEEL_SLEW_DURING_OVERRIDE = true;
+    public static boolean WHEEL_SLEW_DURING_OVERRIDE = false;
 
     /** Scaling while the precision button is held. */
     public static double PRECISION_SCALE = 0.35;

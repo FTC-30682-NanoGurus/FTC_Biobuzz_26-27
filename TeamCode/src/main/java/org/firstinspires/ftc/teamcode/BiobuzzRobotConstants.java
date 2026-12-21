@@ -173,8 +173,8 @@ public class BiobuzzRobotConstants {
      * TODO: edit after testing gate positions on the real shooter.
      */
     public static double
-        pollenGateClosedPos = 0.88,
-        pollenGateOpenPos = 0.62,
+        pollenGateClosedPos = 0.68, //0.84
+        pollenGateOpenPos = 0.48, //0.62
         nectarGateClosedPos = 0.88,
         nectarGateOpenPos = 0.62;
 
@@ -231,8 +231,8 @@ public class BiobuzzRobotConstants {
      * (Intake2_0.collectToGate / collectFromFlower / feedPollen).
      */
     public static double
-        TRANSFER_INTAKE_POWER = 0.30, //0.27
-        TRANSFER_FEED_POWER = 0.80; 
+        TRANSFER_INTAKE_POWER = 0.27, //0.27
+        TRANSFER_FEED_POWER = 1.0;
 
     /**
      * Standard time to shoot one complete cycle (4 pollen) in every auto, SECONDS: how long each
@@ -245,7 +245,7 @@ public class BiobuzzRobotConstants {
     public static double flowerCollectTime = 2.5;
 
     /** Before the PRELOAD shot only, wait at most this long for the pollen flywheel to reach speed, SECONDS. */
-    public static double preloadSpinUpMaxS = 7;
+    public static double preloadSpinUpMaxS = 5;
 
     /**
      * Every auto volley (Intake2_0.feedPollen) waits, as BiobuzzTurretTeleOp does, for the wheel to be
@@ -259,8 +259,8 @@ public class BiobuzzRobotConstants {
      * position feedback, so "open" is timed from its speed - REV Smart Robot Servo, ~0.17 s per 60
      * degrees on the hub's 5 V port, over a 180-degree range - plus a margin.
      */
-    public static double gateSecPer60Deg = 0.25;
-    public static double gateSettleMarginS = 0; //0.40
+    public static double gateSecPer60Deg = 0.25; //0.40
+    public static double gateSettleMarginS = 0.20; //0.40
 
     /** Time for the gate to swing between these two positions (0..1 over 180 degrees), SECONDS. */
     public static double gateTravelS(double fromPos, double toPos) {
