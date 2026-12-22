@@ -178,13 +178,20 @@ public class TurretConstants {
     /** Braking it plans with near the target, DEGREES/SECOND^2. Lower = gentler, no overshoot. */
     public static double TURRET_DECEL_DEG_S2 = 1000.0; //900 - SAFE START
     /** Requested speed per degree of error near the target, 1/SECOND. Higher = snappier settle. */
-    public static double TURRET_POS_KP = 8.0; //16 - SAFE START
+    public static double TURRET_POS_KP = 10.0; //16 - SAFE START
     /** Feedforward power per DEGREE/SECOND (~1 / free speed). TODO-TUNE. */
     public static double TURRET_KV = 0.0019;
     /** Power per DEGREE/SECOND of speed error. TODO-TUNE: raise until it tracks, lower if it buzzes. */
     public static double TURRET_KVEL = 0.0; //0.002, 0.003 - SAFE START: speed feedback off (it caused the fast chatter)
     /** Power to overcome friction whenever it is asked to move. TODO-TUNE: just below what starts it moving. */
     public static double TURRET_KS = 0.055;
+    /**
+     * BRAKING power per DEGREE/SECOND the turret is moving FASTER than the planned slow-down
+     * (TURRET_DECEL_DEG_S2): only ever pushes against the motion, never drives it, so it stops the
+     * overshoot without the back-and-forth TURRET_KVEL caused. Raise if it still overshoots; lower if
+     * it stops jerkily or short. 0 = off (coasts to a stop). Read live.
+     */
+    public static double TURRET_BRAKE_KVEL = 0.0015;
     /** Hard cap on turret motor power, also for the left-stick manual mode. SAFE START 0.35, raise last. */
     public static double TURRET_MAX_POWER = 0.8; //1.0
     /** Errors below this are left alone, DEGREES (no buzzing). */
@@ -196,7 +203,7 @@ public class TurretConstants {
      */
     public static double TURRET_HOLD_REENGAGE_DEG = 1.5;
     /** A target turning slower than this counts as STILL for the anti-buzz features, DEGREES/SECOND. */
-    public static double TURRET_HOLD_STILL_RATE_DEG_S = 5.0; 
+    public static double TURRET_HOLD_STILL_RATE_DEG_S = 5.0;
     /**
      * HOLD PRELOAD, once settled on a still target: power = TURRET_HOLD_KP_POWER x error (DEGREES),
      * capped at TURRET_HOLD_MAX_POWER. Keeps the gears pressed toward the target so the turret does

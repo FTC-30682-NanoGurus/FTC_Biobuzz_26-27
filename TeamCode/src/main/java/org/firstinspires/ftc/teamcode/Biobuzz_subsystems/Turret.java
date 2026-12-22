@@ -359,6 +359,13 @@ public class Turret {
                 double vCmd = ffDegS + Math.copySign(vFb, err);
                 power = TurretConstants.TURRET_KV * vCmd
                         + TurretConstants.TURRET_KVEL * (vCmd - velocityDegS);
+                // BRAKING: moving the same way but FASTER than planned (arriving too fast) - push back,
+                // so it slows on the planned curve instead of coasting past. Never adds drive.
+                double over = velocityDegS - vCmd;
+                if (Math.signum(velocityDegS) == Math.signum(vCmd) && Math.abs(velocityDegS) > Math.abs(vCmd)
+                        && Math.signum(over) == Math.signum(velocityDegS)) {
+                    power -= TurretConstants.TURRET_BRAKE_KVEL * over;
+                }
                 if (Math.abs(vCmd) > 1e-6) {
                     // KS TAPER (anti-buzz): near a still target the friction kick shrinks with the error, so a
                     // small correction creeps in instead of being kicked past the target.
